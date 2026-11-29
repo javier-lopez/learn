@@ -376,7 +376,7 @@ for arg in "${@}"; do #parse options
     case "${arg}" in
         -U|--update)  _update; exit "${?}" ;;
         -v|--version) printf "%s\\n" "${PROGNAME} ${VERSION}"; exit ;;
-        -h|--help) _usage && exit ;;
+        -h|--help) _usage; exit ;;
         --*) printf "%s\\n" "Illegal option '${arg}'" >&2
              _die "Try ${PROGNAME} -h" ;;
     esac

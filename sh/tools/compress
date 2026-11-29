@@ -299,7 +299,7 @@ for arg in "${@}"; do #parse options
     case "${arg}" in
         -U|--update)  _update; exit "${?}" ;;
         --version)    printf "%s\\n" "${PROGNAME} ${VERSION}"; exit ;;
-        -h|--help) _usage && exit ;;
+        -h|--help) _usage; exit ;;
         -v|--verbose)
             VFLAG="true" && shift
             if [ -z "${2}" ]; then

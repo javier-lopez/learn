@@ -52,7 +52,9 @@ for function in ${FUNCTIONS_WITH_TESTS}; do
     #from stdin when it is not a terminal, so a runner started from cron, CI
     #or a pipeline hands them an idle descriptor they wait on forever. A block
     #that wants to pipe something in writes the pipe itself
-    sh -x run.sh > run.log 2>&1 </dev/null
+    #TERM is set, not inherited: the blocks were written in a terminal, and a
+    #tool that finds no TERM reports through notify-send instead of stdout
+    TERM=xterm sh -x run.sh > run.log 2>&1 </dev/null
     if [ "${?}" -ne "0" ]; then
         #generate report
         printf "FAILED\\n"

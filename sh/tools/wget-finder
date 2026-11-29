@@ -287,12 +287,16 @@ _wget_finder() {
         _wget_finder__engines="$(printf "%s\\n" "${_wget_finder__engines}" | \
                                  awk '{gsub(/\/\//,"/"); print $0}')"
 
+        #an archive fails when no engine found it, not when one engine on the
+        #way to the one that did had nothing to say
+        _wget_finder__found=""
         while [ "${_wget_finder__engines}" ]; do
             _wget_finder__engine="${_wget_finder__engines%%/*}"
             _wget_finder__links="$(_get_links "${_wget_finder__engine}" "${_wget_finder__file}")"
             if [ -z "${_wget_finder__links}" ]; then
-                _drop_current_engine; _wget_finder__status="1"; continue
+                _drop_current_engine; continue
             elif [ "${only_links}" ]; then
+                _wget_finder__found="1"
                 printf "%s\\n" "${_wget_finder__links}" | awk '{print $0"'"${_wget_finder__file}"'"}'
                 _drop_current_engine; continue
             fi
@@ -309,10 +313,12 @@ _wget_finder() {
                      -O "/tmp/${PROGNAME}.${_wget_finder__file}/${_wget_finder__file}"
                 [ X"$(_checksum "${_wget_finder__checktype}" "/tmp/${PROGNAME}.${_wget_finder__file}/${_wget_finder__file}")" = \
                   X"${_wget_finder__checksum}" ] && {
+                    _wget_finder__found="1"
                     _cat /tmp/"${PROGNAME}.${_wget_finder__file}/${_wget_finder__file}"; break 2; }
             done
             _drop_current_engine
         done
+        [ "${_wget_finder__found}" ] || _wget_finder__status="1"
         _drop_current_archive
     done
     [ "${_wget_finder__status}" ] && return "${_wget_finder__status}" || return 0

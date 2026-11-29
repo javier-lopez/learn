@@ -330,7 +330,7 @@ for arg in "${@}"; do #parse options
     case "${arg}" in
         -U|--update)  _update; exit "${?}" ;;
         -v|--version) printf "%s\\n" "${PROGNAME} ${VERSION}"; exit ;;
-        -h|--help|-\?) _usage && exit ;;
+        -h|--help|-\?) _usage; exit ;;
         -a) ascii=1; shift ;;
         -e) not_emoji=1; shift ;;
         -r) remaining_time=1; shift ;;

@@ -425,7 +425,7 @@ case "${1}" in
     you|off) shift; _fuck_process "${@}"; exit "${?}" ;;
     -U|--update)  _update; exit "${?}" ;;
     -v|--version) printf "%s\\n" "${PROGNAME} ${VERSION}"; exit ;;
-    -h|--help) _usage && exit ;;
+    -h|--help) _usage; exit ;;
     --hook)   shift; _hook "${1}"; exit "${?}" ;;
     --hook=*) _hook "${1#--hook=}"; exit "${?}" ;;
 
