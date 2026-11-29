@@ -231,7 +231,7 @@ _daemonize() { #daemonize an external command
 #=================================================================
 
 _decode64() { #decode a base64 string
-    [ ! -t 0 ] && set -- "${@}" "$(cat)"
+    [ ! -t 0 ] && _decode64__stdin="$(cat)" && [ -n "${_decode64__stdin}" ] && set -- "${@}" "${_decode64__stdin}"
     [ -z "${1}" ] && return 1
     if command -v "base64" >/dev/null 2>&1; then
         printf "%s\\n" "${@}" | base64 -d
@@ -243,7 +243,7 @@ _decode64() { #decode a base64 string
         elif command -v "busybox"  >/dev/null 2>&1; then
             uudecode__bin="busybox uudecode"
         fi
-        _decode64_awk() { [ ! -t 0 ] && set -- "${@}" "$(cat)"
+        _decode64_awk() { [ ! -t 0 ] && _decode64_awk__stdin="$(cat)" && [ -n "${_decode64_awk__stdin}" ] && set -- "${@}" "${_decode64_awk__stdin}"
           [ -z "${1}" ] && return 1
           printf "%s\\n" "${@}" | sed 's/=//g' | (
             printf "begin 644 -\\n"; awk 'function _decode64_awk() {
@@ -260,7 +260,7 @@ _decode64() { #decode a base64 string
         }
         printf "%s\\n" "${@}" | _decode64_awk
     else
-        _decode64_sh() { [ ! -t 0 ] && set -- "${@}" "$(cat)"
+        _decode64_sh() { [ ! -t 0 ] && _decode64_sh__stdin="$(cat)" && [ -n "${_decode64_sh__stdin}" ] && set -- "${@}" "${_decode64_sh__stdin}"
             _decode64_sh__b64='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
             _decode64_sh__n="0"; _decode64_sh__v="0"; _decode64_sh__args="$@"
             while [ "${_decode64_sh__args}" ]; do #process char by char
@@ -416,7 +416,7 @@ _empty() {
 #=================================================================
 
 _encode64() { #encode a base64 string
-    [ ! -t 0 ] && set -- "${@}" "$(cat)"
+    [ ! -t 0 ] && _encode64__stdin="$(cat)" && [ -n "${_encode64__stdin}" ] && set -- "${@}" "${_encode64__stdin}"
     [ -z "${1}" ] && return 1
     if command -v "base64" >/dev/null 2>&1; then
         printf "%s\\n" "${@}" | base64
@@ -424,12 +424,12 @@ _encode64() { #encode a base64 string
         printf "%s\\n" "${@}" | openssl enc -base64
     else
         _encode64_sh() { #slow but quite portable
-            [ ! -t 0 ] && set -- "${@}" "$(cat)"
+            [ ! -t 0 ] && _encode64_sh__stdin="$(cat)" && [ -n "${_encode64_sh__stdin}" ] && set -- "${@}" "${_encode64_sh__stdin}"
             _od() {
                 if command -v "od" >/dev/null 2>&1; then
                     od -v -t x1
                 else
-                    [ ! -t 0 ] && set -- "${@}" "$(cat)"
+                    [ ! -t 0 ] && _od__stdin="$(cat)" && [ -n "${_od__stdin}" ] && set -- "${@}" "${_od__stdin}"
                     _od__O="0"; _od__W="16"; _od__args="$@"
                     while [ "${_od__args}" ]; do #process char by char
                         _od__char="${_od__args%${_od__args#?}}"
@@ -653,7 +653,7 @@ _getpasswd() { #define vars as passwords
 
 _getuuid() { #returns a uuid or 1 on failure
     [ -z "${1}" ] && return 1
-    udevadm info -q all -n "${1}" | awk -F"/" '/^S.*uuid.*/ {print $3}'
+    udevadm info -q all -n "${1}" | awk -F"/" '/^S: disk\/by-uuid\// {print $3}'
 }
 #==================================================== Example ====
 #_getuuid /dev/sda1 #print "793e9a6d-d545-46f0-ac9c-49071c450b62"
@@ -892,8 +892,8 @@ _printfc() { #print command
 #=================================================================
 
 _printfl() { #print lines
-    command -v "tput" >/dev/null 2>&1 && _printfl_var_max_len="$(tput cols)"
-    _printfl_var_max_len="${_printfl_var_max_len:-80}"
+    command -v "tput" >/dev/null 2>&1 && _printfl__max_len="$(tput cols)"
+    _printfl__max_len="${_printfl__max_len:-80}"
     if [ -n "${1}" ]; then
         _printfl__word_len="$((${#*} + 2))"
         _printfl__sub="$((${_printfl__max_len} - ${_printfl__word_len}))"

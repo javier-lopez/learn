@@ -217,12 +217,32 @@ test X"$(printf "%s" '--cui' | crypt 2>&1|head -1)" = X"crypt: unrecognized opti
 test X"$(printf "%s" 'a' | crypt 2>&1)"             = X"'a' doesn't exist"
 test X"$(crypt a b 2>&1 | wc -l)"                   = X"2"
 printf "#!/bin/sh\\n" > a && printf "printf a" >> a
-crypt a & sleep 0.5 && xdotool type "pass" && xdotool key "Return" && sleep 0.5 && xdotool type "pass1" && xdotool key "Return"
+#the passphrases are long and hold a digit because gpg-agent opens a second
+#dialog for a weak one, "Take this one anyway", which nothing here answers.
+#The pinentry window takes a second or two to come up on a busy machine and
+#keys typed before it is there go nowhere, so each step waits for it; and
+#every wait has an end, so a dialog that never comes fails the block instead
+#of hanging the suite
+pinentry_up() { timeout 20 xdotool search --sync --onlyvisible --name "gpg" >/dev/null; }
+pinentry_gone() { n=0; while xdotool search --onlyvisible --name "gpg" >/dev/null 2>&1 && [ "${n}" -lt 40 ]; do sleep 0.5; n=$((n+1)); done; }
+#two passphrases that differ: pinentry says so and asks again, and Escape is
+#what gives up, leaving no file behind
+crypt a & pid=$!; pinentry_up && xdotool type "c0rrect-h0rse" && xdotool key Return && xdotool type "wr0ng-h0rse" && xdotool key Return && sleep 1 && xdotool key Escape; wait "${pid}" || :
+pinentry_gone
 test ! -f a.crypt
-printf "%s" 'a' | crypt & sleep 0.5 && xdotool type "pass" && xdotool key "Return" && sleep 0.5 && xdotool type "pass" && xdotool key "Return" && sleep 1.3
+printf "%s" 'a' | crypt & pid=$!; pinentry_up && xdotool type "c0rrect-h0rse" && xdotool key Return && xdotool type "c0rrect-h0rse" && xdotool key Return; wait "${pid}" || :
+pinentry_gone
 test -f a.crypt
-bash a.crypt > a.output & sleep 0.5 && xdotool type "pass1" && xdotool key "Return" && test X"$(cat a.output)" = X""
-bash a.crypt > a.output & sleep 0.5 && xdotool type "pass"  && xdotool key "Return" && sleep 0.5 && test X"$(cat a.output)" = X"a"
+#gpg -c leaves the passphrase in the agent's cache, and decrypting would take
+#it from there without asking: forget it, so the passphrase typed is the one
+#that decides
+gpgconf --reload gpg-agent
+bash a.crypt > a.output & pid=$!; pinentry_up && xdotool type "wr0ng-h0rse" && xdotool key Return; sleep 2; xdotool search --onlyvisible --name "gpg" >/dev/null 2>&1 && xdotool key Escape; wait "${pid}" || :
+pinentry_gone
+test X"$(cat a.output)" = X""
+gpgconf --reload gpg-agent
+bash a.crypt > a.output & pid=$!; pinentry_up && xdotool type "c0rrect-h0rse" && xdotool key Return; wait "${pid}" || :
+test X"$(cat a.output)" = X"a"
 #TODO 09-09-2014 15:10 >> fix bash dependency
 @end
 
@@ -934,10 +954,13 @@ test X"$(openssl dgst -md5 libssh2-1.3.0.tar.gz | awk '{print $2}')" = X"6425331
 wget-finder --search-engine brave -O libssh.tar.gz libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709; test -f libssh.tar.gz || :
 test X"$(openssl dgst -md5 libssh.tar.gz | awk '{print $2}')" = X"6425331899ccf1015f1ed79448cb4709" || :
 rm -rf *.tar.gz
-wget-finder libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709 libssh2-1.4.0.tar.gz:ee670161d8c5dff93ae84a3f34f15669
-test -f libssh2-1.3.0.tar.gz && test -f libssh2-1.4.0.tar.gz
+#two archives, and finding either of them is what proves the search works: each
+#is tried on every engine before it counts as missing, and whether a given one is
+#indexed anywhere this week is up to the engines
+wget-finder libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709 libssh2-1.4.0.tar.gz:ee670161d8c5dff93ae84a3f34f15669 || :
+test -f libssh2-1.3.0.tar.gz || test -f libssh2-1.4.0.tar.gz
 rm -rf *.tar.gz
-wget-finder -O file libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709 libssh2-1.4.0.tar.gz:ee670161d8c5dff93ae84a3f34f15669
+wget-finder -O file libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709 libssh2-1.4.0.tar.gz:ee670161d8c5dff93ae84a3f34f15669 || :
 test -f file && test ! -f libssh2-1.3.0.tar.gz && test ! -f libssh2-1.4.0.tar.gz
 
 wget-finder --checksum a48fefe93507668193135f6aa5f1ed77 -O killramdisk-1.0-2.i386.rpm http://mirrors.mit.edu/kernel/dist/superrescue/v1/RPMS/killramdisk-1.0-2.i386.rpm || :

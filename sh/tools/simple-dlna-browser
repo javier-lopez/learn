@@ -446,7 +446,7 @@ for arg in "${@}"; do #parse options
         -v*) verbose_lvl="verbose" ; shift ;;
         -U|--update)  _update; exit "${?}" ;;
         --version)    printf "%s\\n" "${PROGNAME} ${VERSION}"; exit ;;
-        -h|--help) _usage && exit ;;
+        -h|--help) _usage; exit ;;
         -*) _die "${PROGNAME}: unrecognized option '${arg}'" ;;
     esac
 done

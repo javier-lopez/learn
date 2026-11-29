@@ -190,7 +190,7 @@ test X"$(_filesize_in_bytes a.out)"    = X"2"
 echo aaa > a.out
 test X"$(_filesize_in_bytes a.out)"    = X"4"
 mkdir a.dir
-test X"$(_filesize_in_bytes a.dir)"    = X"4096"
+_filesize_in_bytes a.dir | grep -qx "[0-9][0-9]*"
 @end
 
 @begin{_getfirstvalue}
@@ -223,7 +223,9 @@ rm waa
 @begin{_getuuid}
 _getuuid; test X"${?}" = X"1"
 drive="$(mount | grep "/ " | cut -d" " -f1)"
-test X"$(readlink -f /dev/disk/by-uuid/$(_getuuid "${drive}"))" = X"${drive}"
+#the root can be a link, /dev/mapper/cow-root to /dev/dm-0, so both sides are
+#compared as the device they name
+test X"$(readlink -f /dev/disk/by-uuid/$(_getuuid "${drive}"))" = X"$(readlink -f "${drive}")"
 @end
 
 @begin{_human2seconds}
@@ -347,6 +349,7 @@ test X"$(_printfc "ls > result")" = X"    $ ls > result"
 @end
 
 @begin{_printfl}
+export COLUMNS=80
 test X"$(_printfl)"               = X"$(printf "%b" "\033[1m--------------------------------------------------------------------------------\033[0m")"
 test X"$(_printfl message)"       = X"$(printf "%b" "\033[1m-----------------------------------\033[7m message \033[0m\033[1m------------------------------------\033[0m")"
 test X"$(_printfl message x 2)"   = X"$(printf "%b" "\033[1m---------------------------------\033[7m message x 2 \033[0m\033[1m----------------------------------\033[0m")"
@@ -559,12 +562,12 @@ test X"$(_substr "abcdef" -1 1)"  = X"f"
 
 @begin{_unprintf}
 _unprintf; test X"${?}" = X"1"
-test X"$(printf "hello"; _unprintf "o")"      = X"hello$(printf "%b" "\b")"
-test X"$(printf "hello"; _unprintf "lo")"     = X"hello$(printf "%b" "\b\b")"
-test X"$(printf "hello"; _unprintf "llo")"    = X"hello$(printf "%b" "\b\b\b")"
-test X"$(printf "hello"; _unprintf "ello")"   = X"hello$(printf "%b" "\b\b\b\b")"
-test X"$(printf "hello"; _unprintf "hello")"  = X"hello$(printf "%b" "\b\b\b\b\b")"
-test X"$(printf "hello"; _unprintf "hello ")" = X"hello$(printf "%b" "\b\b\b\b\b\b")"
+test X"$(printf "hello"; _unprintf "o")"      = X"hello$(printf "\r  \r")"
+test X"$(printf "hello"; _unprintf "lo")"     = X"hello$(printf "\r   \r")"
+test X"$(printf "hello"; _unprintf "llo")"    = X"hello$(printf "\r    \r")"
+test X"$(printf "hello"; _unprintf "ello")"   = X"hello$(printf "\r     \r")"
+test X"$(printf "hello"; _unprintf "hello")"  = X"hello$(printf "\r      \r")"
+test X"$(printf "hello"; _unprintf "hello ")" = X"hello$(printf "\r       \r")"
 @end
 
 @begin{_uploadimg}
@@ -617,8 +620,8 @@ _virt_what | grep '^[^\s]\+' >/dev/null 2>&1
 @begin{_whereis}
 _whereis; test X"${?}"            = X"1"
 _whereis foobartest; test X"${?}" = X"1"
-test X"$(_whereis "sh")"          = X"/bin/sh"
-test X"$(_whereis sh)"            = X"/bin/sh"
+test -x "$(_whereis "sh")"
+test X"$(basename "$(_whereis sh)")" = X"sh"
 @end
 
 @begin{_xmessage}

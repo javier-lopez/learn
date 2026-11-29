@@ -179,7 +179,7 @@ for arg in "${@}"; do #parse options
         -q*) quiet="on" ; shift ;;
         -U|--update)  _update; exit "${?}" ;;
         -v|--version) printf "%s\\n" "${PROGNAME} ${VERSION}"; exit ;;
-        -h|--help) _usage && exit ;;
+        -h|--help) _usage; exit ;;
         -*) _die "${PROGNAME}: unrecognized option '${arg}'" ;;
     esac
 done

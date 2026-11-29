@@ -3,7 +3,7 @@
 #usage: uimg img.png
 
 #example: uimg img.png
-#https://litter.catbox.moe/image.png
+#https://x0.at/8Ikk.png
 
 VERSION="2026.09.13-23:40"
 
@@ -11,12 +11,14 @@ VERSION="2026.09.13-23:40"
 #keep a file for different lengths of time are not mirrors of each other, and
 #picking between them at random hands you a link that may or may not expire.
 #
-#One host, for now. imgur was dropped after it stopped being reachable, and
-#what is left of the free anonymous uploaders is thin: 0x0.st has disabled
-#uploads outright, catbox answers "Invalid uploader" to every user agent,
-#tmpfiles rejects the filename. So the picture now goes to litterbox and is
-#DELETED AFTER 72 HOURS - this command shares a link, it does not archive
-SITES="litterbox"
+#Longest kept first. x0.at keeps a file 3 to 100 days, the smaller the longer,
+#which for a screenshot is close to the 100; uguu keeps it 3 hours and is there
+#for when x0.at does not answer. imgur was dropped after it stopped being
+#reachable, 0x0.st has disabled uploads outright, catbox and since 2026-11
+#litterbox answer "Invalid uploader" to every anonymous upload, and tmpfiles
+#serves a page in place of the picture. This command shares a link, it does
+#not archive
+SITES="x0 uguu"
 
 _usage() {
     printf "%s\\n" "Usage: ${PROGNAME} image.[png|jpg] ..."
@@ -209,11 +211,40 @@ _show_version() {
 _uimg() {
     [ -z "${1}" ] && return 1
 
+    _uimg_x0() {
+        #answers with the link alone, on one line
+        _ux0__response="$(curl -fsSL --retry "2" -F "file=@${1}" \
+            https://x0.at 2>/dev/null)"
+        _ux0__response="$(printf "%s" "${_ux0__response}" | \
+            grep -o "https://x0\.at/[^[:space:]]*" 2>/dev/null)"
+
+        if [ -z "${_ux0__response}" ];then
+            printf "%s\\n" "https://x0.at api timeout" >&2
+            return 1
+        else
+            printf "%s" "${_ux0__response}"
+        fi
+    }
+
+    _uimg_uguu() {
+        #answers in json, with the slashes of the link escaped
+        _uuguu__response="$(curl -fsSL --retry "2" -F "files[]=@${1}" \
+            https://uguu.se/upload 2>/dev/null)"
+        _uuguu__response="$(printf "%s" "${_uuguu__response}" | tr -d '\\' | \
+            grep -o "https://[a-z.]*uguu\.se/[^\"[:space:]]*" 2>/dev/null | head -1)"
+
+        if [ -z "${_uuguu__response}" ];then
+            printf "%s\\n" "https://uguu.se api timeout" >&2
+            return 1
+        else
+            printf "%s" "${_uuguu__response}"
+        fi
+    }
+
     _uimg_litterbox() {
-        #same operator as catbox, and the one of the two that still takes an
-        #anonymous upload: catbox itself answers "Invalid uploader" to every
-        #user agent tried. 72h is its maximum, and the reason this host is
-        #second and not first
+        #out of SITES since 2026-11: like catbox, the same operator's, it now
+        #answers "Invalid uploader" to an anonymous upload. Kept for when it
+        #takes them again
         _ulbox__response="$(curl -fsSL --retry "2"                          \
             -F "reqtype=fileupload" -F "time=72h" -F "fileToUpload=@${1}"   \
             https://litterbox.catbox.moe/resources/internals/api.php 2>/dev/null)"
@@ -252,6 +283,9 @@ _uimg() {
     for _uimg__img; do
         if [ -f "${_uimg__img}" ] ; then
             if _validate img "${_uimg__img}"; then
+                #each picture is uploaded on its own: a link left over from the
+                #one before would be handed out again without asking any site
+                _uimg__response=""; _uimg__clipboard_text=""
                 for api in ${SITES}; do
                     if [ -z "${_uimg__response}" ]; then
                         _uimg__response="$(_uimg_"${api}" "${_uimg__img}")"
@@ -260,19 +294,21 @@ _uimg() {
                     fi
                 done
                 if [ -z "${_uimg__response}" ];then
-                    _uimg__response="Api timeout"
-                else
-                    _uimg__clipboard_text="Copied to clipboard!"
+                    #on stdout this would be taken for the link it was not
+                    printf "%s\\n" "'${_uimg__img}': no site took it (${SITES})" >&2
+                    _uimg__status="1"; continue
                 fi
+                _uimg__clipboard_text="Copied to clipboard!"
                 _notify "${_uimg__response}" "${_uimg__response}" "${_uimg__clipboard_text}"
             else
                 printf "%s\\n" "'${_uimg__img}' is not a valid image file" >&2
             fi
         else
             printf "%s\\n" "'${_uimg__img}' doesn't exist" >&2
-            _false
+            _uimg__status="1"
         fi
     done
+    return "${_uimg__status:-0}"
 }
 
 PROGNAME="$(_basename "${0}")"
@@ -286,7 +322,7 @@ fi
 
 for arg in "${@}"; do #parse options
     case "${arg}" in
-        -h|--help) _usage && exit ;;
+        -h|--help) _usage; exit ;;
         -U|--update) _update; exit "${?}" ;;
         -v|--version) _show_version; exit "${?}" ;;
         '-s'|'--site') shift; site="${1}"; [ -n "${1}" ] && shift

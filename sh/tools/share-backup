@@ -212,7 +212,7 @@ for arg in "${@}"; do #parse options
     case "${arg}" in
         -U|--update)  _update; exit "${?}" ;;
         -v|--version) printf "%s\\n" "${PROGNAME} ${VERSION}"; exit ;;
-        -h|--help) _usage && exit ;;
+        -h|--help) _usage; exit ;;
         -u) if [ "${#}" -gt "1" ]; then
                 user="$(printf "%s " "${@}" | awk '{print $2}')"
                 shift 2
@@ -280,7 +280,9 @@ fi
 #ago; 'ip' is what replaced it and is everywhere. Whichever exists answers,
 #and a machine with neither still serves - it just cannot say its own address
 if command -v "ifconfig" >/dev/null 2>&1; then
-    ips="$(ifconfig | grep "inet " | cut -d: -f2 | cut -d " " -f1)"
+    #'inet addr:10.0.0.2' from the old net-tools, 'inet 10.0.0.2' from the
+    #current one: the address is the second field either way
+    ips="$(ifconfig | awk '$1 == "inet" {sub(/^addr:/, "", $2); print $2}')"
 elif command -v "ip" >/dev/null 2>&1; then
     ips="$(ip -4 -o addr show 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}')"
 else

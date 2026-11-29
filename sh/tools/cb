@@ -196,7 +196,6 @@ _cb_paste() {
 PROGNAME="$(_basename "${0}")"
 
 [ -p /dev/stdin ] && stdin_is_pipe="1"
-[ -t 0          ] && stdin_is_tty="1"
 [ -t 1          ] && stdout_is_tty="1"
 
 for arg in "${@}"; do #parse options
@@ -210,7 +209,9 @@ for arg in "${@}"; do #parse options
     esac
 done
 
-if [ -n "${stdin_is_pipe}" ] || [ ! -n "${stdin_is_tty}" ] ; then #stdin is pipe-ish
+#/dev/null is not a terminal either, and copying it would empty the clipboard
+#under cron, CI or a test runner: only a pipe or a file is something to copy
+if [ -n "${stdin_is_pipe}" ] || [ -f /dev/stdin ]; then #stdin is pipe-ish
     _cb_copy  #send stdin to the clipboard
     #if [ ! -n "${stdout_is_tty}" ]; then #also, stdout is either a pipe or a redirection
         #_cb_paste #send clipboard content to that pipe/redirection, enables chaining `man tee`

@@ -206,7 +206,7 @@ for arg in "${@}"; do #parse options
     case "${arg}" in
         -U|--update)  _update; exit "${?}" ;;
         -v|--version) printf "%s\\n" "${PROGNAME} ${VERSION}"; exit ;;
-        -h|--help)  _usage && exit ;;
+        -h|--help)  _usage; exit ;;
         -q|--quiet) qflag="true" && shift ;;
         '-x'|'--xserver') xserver_user_defined="true"
             shift; [ -n "${1}" ] && XSERVER="${1}" && shift ;;

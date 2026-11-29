@@ -961,7 +961,7 @@ fi
 
 for arg in "${@}"; do #parse options
     case "${arg}" in
-        -h|--help) _usage && exit  ;;
+        -h|--help) _usage; exit  ;;
         -U|--update) _update; exit "${?}" ;;
         -v|--version) _show_version; exit "${?}" ;;
         '-c'|'--config'|-c*|--config*)

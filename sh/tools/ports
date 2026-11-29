@@ -341,7 +341,7 @@ for arg in "${@}"; do #parse options
         -w|--watch) watch="1" ;;
         -U|--update)  _update; exit "${?}" ;;
         -v|--version) printf "%s\\n" "${PROGNAME} ${VERSION}"; exit ;;
-        -h|--help) _usage && exit ;;
+        -h|--help) _usage; exit ;;
         -*) _die "${PROGNAME}: unrecognized option '${arg}'" ;;
          *) ports="${ports:+${ports} }${arg}" ;;
     esac

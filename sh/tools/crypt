@@ -159,7 +159,7 @@ for arg in "${@}"; do #parse options
     case "${arg}" in
         -U|--update)  _update; exit "${?}" ;;
         -v|--version) printf "%s\\n" "${PROGNAME} ${VERSION}"; exit ;;
-        -h|--help) printf "Usage: %s\\n" "${PROGNAME} file ..." && exit ;;
+        -h|--help) printf "Usage: %s\\n" "${PROGNAME} file ..."; exit ;;
         -*) printf "%s\\n" "${PROGNAME}: unrecognized option '${arg}'" >&2;
             printf "Usage: %s\\n" "${PROGNAME} file ..." >&2
             exit 1 ;;

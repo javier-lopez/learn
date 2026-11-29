@@ -242,7 +242,7 @@ for arg in "${@}"; do #parse options
     case "${arg}" in
         -U|--update)  _update; exit "${?}" ;;
         -v|--version) printf "%s\\n" "${PROGNAME} ${VERSION}"; exit ;;
-        -h|--help) _usage && exit ;;
+        -h|--help) _usage; exit ;;
         -p|--portable) portable="true"; shift
             [ -z "${1}" ] && _die "${PROGNAME}: missing parameters" ;;
         -*) _die "${PROGNAME}: unrecognized option '${arg}'" ;;
