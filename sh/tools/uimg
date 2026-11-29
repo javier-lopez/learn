@@ -11,14 +11,15 @@ VERSION="2026.09.13-23:40"
 #keep a file for different lengths of time are not mirrors of each other, and
 #picking between them at random hands you a link that may or may not expire.
 #
-#Longest kept first. x0.at keeps a file 3 to 100 days, the smaller the longer,
-#which for a screenshot is close to the 100; uguu keeps it 3 hours and is there
-#for when x0.at does not answer. imgur was dropped after it stopped being
-#reachable, 0x0.st has disabled uploads outright, catbox and since 2026-11
-#litterbox answer "Invalid uploader" to every anonymous upload, and tmpfiles
-#serves a page in place of the picture. This command shares a link, it does
-#not archive
-SITES="x0 uguu"
+#Longest kept first, each one there for when the one above does not answer:
+#pomf.lain.la and freeimage.host keep a picture for good, x0.at 3 to 100 days
+#(the smaller the longer, so close to the 100 for a screenshot), filebin 6 days
+#and uguu 3 hours. Left out: imgur, no longer reachable; 0x0.st, uploads
+#disabled; catbox and litterbox, "Invalid uploader" to anonymous uploads;
+#tmpfiles, which serves a page in place of the picture; paste.c-net.org, whose
+#terms forbid uploads from tools and CI; and the hosts that delete a file after
+#its first download. This command shares a link, it does not archive
+SITES="pomf freeimage x0 filebin uguu"
 
 _usage() {
     printf "%s\\n" "Usage: ${PROGNAME} image.[png|jpg] ..."
@@ -210,6 +211,55 @@ _show_version() {
 
 _uimg() {
     [ -z "${1}" ] && return 1
+
+    _uimg_pomf() {
+        #a pomf clone: json, with the slashes of the link escaped
+        _upomf__response="$(curl -fsSL --retry "2" -F "files[]=@${1}" \
+            https://pomf.lain.la/upload.php 2>/dev/null)"
+        _upomf__response="$(printf "%s" "${_upomf__response}" | tr -d '\\' | \
+            grep -o "https://[a-z0-9.]*lain\.la/f/[^\"[:space:]]*" 2>/dev/null | head -1)"
+
+        if [ -z "${_upomf__response}" ];then
+            printf "%s\\n" "https://pomf.lain.la api timeout" >&2
+            return 1
+        else
+            printf "%s" "${_upomf__response}"
+        fi
+    }
+
+    _uimg_freeimage() {
+        #the key is the one freeimage.host publishes for anonymous uploads,
+        #not an account's; format=txt makes the answer the link alone
+        _ufreeimage__response="$(curl -fsSL --retry "2"                     \
+            -F "key=6d207e02198a847aa98d0a2a901485a5" -F "format=txt"        \
+            -F "source=@${1}" https://freeimage.host/api/1/upload 2>/dev/null)"
+        _ufreeimage__response="$(printf "%s" "${_ufreeimage__response}" | \
+            grep -o "^https://[^[:space:]]*" 2>/dev/null | head -1)"
+
+        if [ -z "${_ufreeimage__response}" ];then
+            printf "%s\\n" "https://freeimage.host api timeout" >&2
+            return 1
+        else
+            printf "%s" "${_ufreeimage__response}"
+        fi
+    }
+
+    _uimg_filebin() {
+        #the link is chosen here and not handed back: a bin is any name not
+        #taken yet, and the file goes into it under a name without spaces.
+        #Whoever knows a bin's name can read and delete what is in it, so the
+        #name is 128 random bits and not anything a clock could give away
+        _ufilebin__bin="uimg-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+        _ufilebin__url="https://filebin.net/${_ufilebin__bin}/image.${1##*.}"
+        if curl -fsS --retry "2" --data-binary "@${1}" \
+            -H "Content-Type: application/octet-stream" \
+            "${_ufilebin__url}" >/dev/null 2>&1; then
+            printf "%s" "${_ufilebin__url}"
+        else
+            printf "%s\\n" "https://filebin.net api timeout" >&2
+            return 1
+        fi
+    }
 
     _uimg_x0() {
         #answers with the link alone, on one line
