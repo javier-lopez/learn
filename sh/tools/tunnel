@@ -2,7 +2,7 @@
 #description: show a local port to the internet over ssh, with nothing to install
 #usage: tunnel [-s NAME] [-p PROVIDER] [-c PATH] [-Q] [host:]port
 
-#example: tunnel 5000 #hand someone a url that reaches your localhost:5000
+#example: tunnel 5000
 #Forwarding https://qp556ma755ktlag5b2xyt334ae.srv.us -> 127.0.0.1:5000 (srv.us)
 
 #example: tunnel -s mydemo 5000 #under a name: the same urls the next time
@@ -12,34 +12,9 @@
 #mydemo -> 127.0.0.1:5000
 #  https://d2o7xlf5zi2ozsn7qpnqfqy3cu.srv.us (srv.us, for 2 h 10 min)
 
-#the tunnel lives as long as this command does: Ctrl-C closes it. Every
-#provider here is plain ssh, which is why there is nothing to install: no
-#account, no daemon, no binary. The price is that the other end is somebody
-#else's machine, so do not expose what you would not put on the open web
+#the tunnel lives as long as this command does: Ctrl-C closes it.
 
 VERSION="2026.12.05-13:50"
-
-#free tunnels drop, and serveo keeps a name for up to ten minutes after it
-#drops one, so what is kept up here is a tunnel and not a connection. It starts
-#with the provider that has held best. When that one fails it is tried again
-#beside the next one, when both fail beside one more, and the first url to
-#answer wins. While a lesser provider carries the tunnel the better ones keep
-#being tried, and once a better one has held for a while the lesser one is
-#closed: more than one way in when it is needed, one settled url when it is
-#not.
-#
-#Held best is counted, not assumed: every tunnel's life and every try that
-#failed is written down, --status shows the record, and the order comes from
-#it, what happened lately counting more than what happened long ago. With
-#nothing written down the order is the one below. srv.us and serveo
-#give the same url every time: srv.us makes it out of the key, and serveo keeps
-#the name it is asked for, for a key that was registered with it (to any other
-#key it hands a url of its own, with your public address spelled in it).
-#tunnl.gg and localhost.run make up a new one on each connection, a url that
-#somebody has to be handed again. Left out: pinggy, 60 minutes a tunnel and
-#your public address in every url; whoever wants an account before any url
-#stays put; and whatever needs a binary of its own, which would be something
-#to install
 PROVIDERS="srv.us serveo tunnl.gg localhost.run"
 
 #seconds. Read from the environment because the tests cannot wait on a real
@@ -1184,7 +1159,7 @@ _tunnel_answers() { #$1 url: does it give what the port itself gives? A provider
 }
 
 _tunnel_note() { #$1 provider, $2 what happened, $3 seconds: one line of the record
-    printf "%s\\t%s\\t%s\\t%s\\t%s\\n" "${now}" "${1}" "${2}" "${3}" "${name}" >> "${home}/record"
+    printf "%s\\t%s\\t%s\\t%s\\t%s\\n" "${now}" "${1}" "${2}" "${3}" "${name}" >> "${TUNNEL_HOME}/record"
 }
 
 _tunnel_order() { #the providers, the one that has held best first, each with its
@@ -1192,7 +1167,7 @@ _tunnel_order() { #the providers, the one that has held best first, each with it
     if [ -n "${provider}" ]; then
         printf "%s\\n" "${provider}"; return
     fi
-    [ -f "${home}/record" ] || { mkdir -p "${home}" && : > "${home}/record"; }
+    [ -f "${TUNNEL_HOME}/record" ] || { mkdir -p "${TUNNEL_HOME}" && : > "${TUNNEL_HOME}/record"; }
     awk -F"\t" -v now="$(_tunnel_now)" -v providers="${PROVIDERS}" -v retry="${TUNNEL_RETRY}" '
         function settled(p) { return p == "srv.us" || p == "serveo" }
         BEGIN { n = split(providers, listed, " ") }
@@ -1227,14 +1202,12 @@ _tunnel_order() { #the providers, the one that has held best first, each with it
                 told[best] = 1
                 printf "%s\t%d\t%d\t%d\t%d\n", best, share[best] * 100 + 0.5, tunnels[best], up[best], fails[best]
             }
-        }' "${home}/record"
+        }' "${TUNNEL_HOME}/record"
 }
 
 _tunnel_try() { #$1 provider: an ssh of its own in the background, what it says kept
     case "${1}" in
         srv.us)        _tt__host="srv.us";              _tt__forward="1:${target}" ;;
-        #serveo answers on serveousercontent.com, not on serveo.net: the
-        #tunnel is named there, the ssh endpoint is the other host
         serveo)        _tt__host="serveo.net";          _tt__forward="${name}:80:${target}" ;;
         tunnl.gg)      _tt__host="proxy.tunnl.gg";      _tt__forward="80:${target}" ;;
         localhost.run) _tt__host="nokey@localhost.run"; _tt__forward="80:${target}" ;;
@@ -1464,15 +1437,15 @@ _tunnel_close() { #Ctrl-C, or whoever started this ending it
 }
 
 _tunnel() { #keep a tunnel up until told to stop
-    key="${home}/keys/${name}"
-    run="${home}/run/${name}"
+    key="${TUNNEL_HOME}/keys/${name}"
+    run="${TUNNEL_HOME}/run/${name}"
     if [ -f "${run}/pid" ] && kill -0 "$(cat "${run}/pid")" 2>/dev/null; then
         printf "%s\\n" "${PROGNAME}: ${name} is being kept already, ${PROGNAME} -S -s ${name} says where" >&2
         exit 1
     fi
     rm -rf "${run:?}"
-    mkdir -p "${home}/keys" "${run}" || exit 1
-    chmod 700 "${home}/keys"
+    mkdir -p "${TUNNEL_HOME}/keys" "${run}" || exit 1
+    chmod 700 "${TUNNEL_HOME}/keys"
     if [ ! -f "${key}" ]; then
         ssh-keygen -q -t ed25519 -N "" -C "tunnel" -f "${key}" || exit 1
     fi
@@ -1483,8 +1456,8 @@ _tunnel() { #keep a tunnel up until told to stop
     order="$(_tunnel_order | cut -f1 | tr '\n' ' ')"
     #the record is kept, and not left to grow: its last 20000 lines, under a
     #megabyte, which is months of tunnels on a bad year
-    tail -n 20000 "${home}/record" > "${home}/record.kept" && \
-        mv "${home}/record.kept" "${home}/record"
+    tail -n 20000 "${TUNNEL_HOME}/record" > "${TUNNEL_HOME}/record.kept" && \
+        mv "${TUNNEL_HOME}/record.kept" "${TUNNEL_HOME}/record"
     beside="1"
     : > "${run}/nobody"
     while :; do
@@ -1501,7 +1474,7 @@ _tunnel() { #keep a tunnel up until told to stop
 _tunnel_status() { #the urls that answer right now, for one name or for every
                    #tunnel being kept, and then the record. 0 when a url answers
     _ts__answers="1"; _ts__kept="no"; now="$(_tunnel_now)"
-    for _ts__run in "${home}/run"/*; do
+    for _ts__run in "${TUNNEL_HOME}/run"/*; do
         [ -f "${_ts__run}/pid" ] || continue
         [ -z "${name}" ] || [ X"${_ts__run##*/}" = X"${name}" ] || continue
         kill -0 "$(cat "${_ts__run}/pid")" 2>/dev/null || continue
@@ -1581,8 +1554,6 @@ for arg in "${@}"; do #parse options
 done
 
 ### validate options ###
-#the arguments are settled before anything is probed or connected: a wrong
-#flag should not cost a look at the network first
 case " ${PROVIDERS} " in
     *" ${provider:-srv.us} "*) ;;
     *) _die "${PROGNAME}: unknown provider '${provider}'" ;;
@@ -1595,11 +1566,7 @@ case "${check}" in
     *) _die "${PROGNAME}: '${check}' is not a path: it starts with /" ;;
 esac
 
-#the keys, the record and what is up right now. A cache, because all of it
-#can go and nobody would miss it: what goes with it is the history the order
-#comes out of, and the keys, so the urls srv.us makes out of them are new the
-#next time
-home="${XDG_CACHE_HOME:-${HOME}/.cache}/tunnel"
+TUNNEL_HOME="${XDG_CACHE_HOME:-${TUNNEL_HOME}/.cache}/tunnel"
 
 case "${mode}" in
     status) _tunnel_status; exit "${?}" ;;
