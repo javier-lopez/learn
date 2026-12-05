@@ -14,7 +14,7 @@
 
 #the tunnel lives as long as this command does: Ctrl-C closes it.
 
-VERSION="2026.12.05-13:50"
+VERSION="2026.12.05-15:45"
 PROVIDERS="srv.us serveo tunnl.gg localhost.run"
 
 #seconds. Read from the environment because the tests cannot wait on a real
@@ -1566,7 +1566,7 @@ case "${check}" in
     *) _die "${PROGNAME}: '${check}' is not a path: it starts with /" ;;
 esac
 
-TUNNEL_HOME="${XDG_CACHE_HOME:-${TUNNEL_HOME}/.cache}/tunnel"
+TUNNEL_HOME="${XDG_CACHE_HOME:-${HOME}/.cache}/tunnel"
 
 case "${mode}" in
     status) _tunnel_status; exit "${?}" ;;

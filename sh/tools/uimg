@@ -5,7 +5,7 @@
 #example: uimg img.png
 #https://x0.at/8Ikk.png
 
-VERSION="2026.09.13-23:40"
+VERSION="2026.12.05-15:45"
 
 #tried in order, first one to answer wins. Order, not a shuffle: two hosts that
 #keep a file for different lengths of time are not mirrors of each other, and
@@ -20,6 +20,9 @@ VERSION="2026.09.13-23:40"
 #terms forbid uploads from tools and CI; and the hosts that delete a file after
 #its first download. This command shares a link, it does not archive
 SITES="pomf freeimage x0 filebin uguu"
+
+#a host that stopped answering costs seconds, and the next one gets its turn
+LIMITS="--connect-timeout 10 --max-time 60 --retry-max-time 60"
 
 _usage() {
     printf "%s\\n" "Usage: ${PROGNAME} image.[png|jpg] ..."
@@ -214,7 +217,7 @@ _uimg() {
 
     _uimg_pomf() {
         #a pomf clone: json, with the slashes of the link escaped
-        _upomf__response="$(curl -fsSL --retry "2" -F "files[]=@${1}" \
+        _upomf__response="$(curl ${LIMITS} -fsSL --retry "2" -F "files[]=@${1}" \
             https://pomf.lain.la/upload.php 2>/dev/null)"
         _upomf__response="$(printf "%s" "${_upomf__response}" | tr -d '\\' | \
             grep -o "https://[a-z0-9.]*lain\.la/f/[^\"[:space:]]*" 2>/dev/null | head -1)"
@@ -230,7 +233,7 @@ _uimg() {
     _uimg_freeimage() {
         #the key is the one freeimage.host publishes for anonymous uploads,
         #not an account's; format=txt makes the answer the link alone
-        _ufreeimage__response="$(curl -fsSL --retry "2"                     \
+        _ufreeimage__response="$(curl ${LIMITS} -fsSL --retry "2"                     \
             -F "key=6d207e02198a847aa98d0a2a901485a5" -F "format=txt"        \
             -F "source=@${1}" https://freeimage.host/api/1/upload 2>/dev/null)"
         _ufreeimage__response="$(printf "%s" "${_ufreeimage__response}" | \
@@ -251,7 +254,7 @@ _uimg() {
         #name is 128 random bits and not anything a clock could give away
         _ufilebin__bin="uimg-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
         _ufilebin__url="https://filebin.net/${_ufilebin__bin}/image.${1##*.}"
-        if curl -fsS --retry "2" --data-binary "@${1}" \
+        if curl ${LIMITS} -fsS --retry "2" --data-binary "@${1}" \
             -H "Content-Type: application/octet-stream" \
             "${_ufilebin__url}" >/dev/null 2>&1; then
             printf "%s" "${_ufilebin__url}"
@@ -263,7 +266,7 @@ _uimg() {
 
     _uimg_x0() {
         #answers with the link alone, on one line
-        _ux0__response="$(curl -fsSL --retry "2" -F "file=@${1}" \
+        _ux0__response="$(curl ${LIMITS} -fsSL --retry "2" -F "file=@${1}" \
             https://x0.at 2>/dev/null)"
         _ux0__response="$(printf "%s" "${_ux0__response}" | \
             grep -o "https://x0\.at/[^[:space:]]*" 2>/dev/null)"
@@ -278,7 +281,7 @@ _uimg() {
 
     _uimg_uguu() {
         #answers in json, with the slashes of the link escaped
-        _uuguu__response="$(curl -fsSL --retry "2" -F "files[]=@${1}" \
+        _uuguu__response="$(curl ${LIMITS} -fsSL --retry "2" -F "files[]=@${1}" \
             https://uguu.se/upload 2>/dev/null)"
         _uuguu__response="$(printf "%s" "${_uuguu__response}" | tr -d '\\' | \
             grep -o "https://[a-z.]*uguu\.se/[^\"[:space:]]*" 2>/dev/null | head -1)"
@@ -295,7 +298,7 @@ _uimg() {
         #out of SITES since 2026-11: like catbox, the same operator's, it now
         #answers "Invalid uploader" to an anonymous upload. Kept for when it
         #takes them again
-        _ulbox__response="$(curl -fsSL --retry "2"                          \
+        _ulbox__response="$(curl ${LIMITS} -fsSL --retry "2"                          \
             -F "reqtype=fileupload" -F "time=72h" -F "fileToUpload=@${1}"   \
             https://litterbox.catbox.moe/resources/internals/api.php 2>/dev/null)"
         _ulbox__response="$(printf "%s" "${_ulbox__response}" | \
@@ -315,7 +318,7 @@ _uimg() {
         _uuploadpie__agent="Mozilla/5.0 (X11; Linux x86_64; rv:26.0) Gecko/20100101 Firefox/26.0"
         _uuploadpie__max_file_size="3145728"
         _uuploadpie__duration="3145728"
-        _uuploadpie__response="$(curl -s  -A "${_uuploadpie__agent}" \
+        _uuploadpie__response="$(curl ${LIMITS} -s  -A "${_uuploadpie__agent}" \
             --form uploadedfile=@"${1}" --form upload=1              \
             --form MAX_FILE_SIZE="${_uuploadpie__max_file_size}"     \
             --form expire="${_uuploadpie__duration}" https://uploadpie.com)"
