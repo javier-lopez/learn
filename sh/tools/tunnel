@@ -1,38 +1,76 @@
 #!/bin/sh
 #description: show a local port to the internet over ssh, with nothing to install
-#usage: tunnel [-s SUBDOMAIN] [-p PROVIDER] [-Q] [host:]port
+#usage: tunnel [-s NAME] [-p PROVIDER] [-c PATH] [-Q] [host:]port
 
 #example: tunnel 5000 #hand someone a url that reaches your localhost:5000
-#Forwarding https://tunnel-e4c5f215.serveousercontent.com -> 127.0.0.1:5000
+#Forwarding https://qp556ma755ktlag5b2xyt334ae.srv.us -> 127.0.0.1:5000 (srv.us)
 
-#example: tunnel -s mydemo 5000 #a name you choose instead of a made up one
-#Forwarding https://mydemo.serveousercontent.com -> 127.0.0.1:5000
+#example: tunnel -s mydemo 5000 #under a name: the same urls the next time
+#Forwarding https://d2o7xlf5zi2ozsn7qpnqfqy3cu.srv.us -> 127.0.0.1:5000 (srv.us)
+
+#example: tunnel -S -s mydemo #the urls that answer right now
+#mydemo -> 127.0.0.1:5000
+#  https://d2o7xlf5zi2ozsn7qpnqfqy3cu.srv.us (srv.us, for 2 h 10 min)
 
 #the tunnel lives as long as this command does: Ctrl-C closes it. Every
 #provider here is plain ssh, which is why there is nothing to install: no
 #account, no daemon, no binary. The price is that the other end is somebody
 #else's machine, so do not expose what you would not put on the open web
 
-VERSION="2026.09.12-23:15"
+VERSION="2026.12.05-13:50"
+
+#free tunnels drop, and serveo keeps a name for up to ten minutes after it
+#drops one, so what is kept up here is a tunnel and not a connection. It starts
+#with the provider that has held best. When that one fails it is tried again
+#beside the next one, when both fail beside one more, and the first url to
+#answer wins. While a lesser provider carries the tunnel the better ones keep
+#being tried, and once a better one has held for a while the lesser one is
+#closed: more than one way in when it is needed, one settled url when it is
+#not.
+#
+#Held best is counted, not assumed: every tunnel's life and every try that
+#failed is written down, --status shows the record, and the order comes from
+#it, what happened lately counting more than what happened long ago. With
+#nothing written down the order is the one below. srv.us and serveo
+#give the same url every time: srv.us makes it out of the key, and serveo keeps
+#the name it is asked for, for a key that was registered with it (to any other
+#key it hands a url of its own, with your public address spelled in it).
+#tunnl.gg and localhost.run make up a new one on each connection, a url that
+#somebody has to be handed again. Left out: pinggy, 60 minutes a tunnel and
+#your public address in every url; whoever wants an account before any url
+#stays put; and whatever needs a binary of its own, which would be something
+#to install
+PROVIDERS="srv.us serveo tunnl.gg localhost.run"
+
+#seconds. Read from the environment because the tests cannot wait on a real
+#provider's clock, and for no other reason
+: "${TUNNEL_TICK:=5}"      #between two looks at what every ssh has come to
+: "${TUNNEL_PATIENCE:=45}" #a try that has not answered by then is over
+: "${TUNNEL_RETRY:=60}"    #before a provider that failed is tried again
+: "${TUNNEL_PROBE:=30}"    #between two questions to a url that answers
+: "${TUNNEL_SETTLE:=180}"  #a better provider holds this long before a lesser one is closed
 
 PROGNAME="$(expr "${0}" : '.*/\([^/]*\)')"
 
 _usage() {
-    printf "%s\\n" "Usage: ${PROGNAME} [-s SUBDOMAIN] [-p PROVIDER] [-Q] [host:]port"
+    printf "%s\\n" "Usage: ${PROGNAME} [-s NAME] [-p PROVIDER] [-c PATH] [-Q] [host:]port"
     printf "%s\\n" "Show a local port to the internet over ssh, with nothing to install."
     printf "\\n"
-    printf "%s\\n" "  -s, --subdomain  the name to ask for, serveo only, default made up"
-    printf "%s\\n" "  -p, --provider   serveo (default) or localhost.run"
-    printf "%s\\n" "  -Q, --no-qr      do not draw the qr code"
+    printf "%s\\n" "  -s, --subdomain       a name: the same urls every time, default made up"
+    printf "%s\\n" "  -p, --provider        this provider and no other"
+    printf "%s\\n" "  -c, --check           the path asked to tell that a url answers, default /"
+    printf "%s\\n" "  -Q, --no-qr           do not draw the qr code"
+    printf "%s\\n" "  -S, --status          the urls that answer right now, and the record"
+    printf "%s\\n" "  -l, --list-providers  the providers, the one that has held best first"
     printf "\\n"
     printf "%s\\n" "  -U, --update     update this program to latest version"
     printf "%s\\n" "  -v, --version    display version"
     printf "%s\\n" "  -h, --help       show this help message and exit"
     printf "\\n"
-    printf "%s\\n" "The url is known before the tunnel is up, because the name is asked"
-    printf "%s\\n" "for instead of taken, so the qr is drawn right away: with qrencode"
-    printf "%s\\n" "when it is installed, by asking qrenco.de when it is not. That last"
-    printf "%s\\n" "one hands the url to a third party, which is what --no-qr is for."
+    printf "%s\\n" "A url is printed when it answers what the port itself answers, and"
+    printf "%s\\n" "drawn as a qr: with qrencode when it is installed, by asking qrenco.de"
+    printf "%s\\n" "when it is not. That last one hands the url to a third party, which is"
+    printf "%s\\n" "what --no-qr is for. --status ends with 0 when a url answers."
 }
 
 _die() {
@@ -1110,40 +1148,381 @@ print("\n".join(
 QREOF
 }
 
-_tunnel() {
-    case "${provider}" in
-        serveo)
-            #serveo answers on serveousercontent.com, not on serveo.net: the
-            #tunnel is named there, the ssh endpoint is the other host
-            host="serveo.net"
-            if [ -n "${subdomain}" ]; then
-                forward="${subdomain}:80:${target}"
-                url="https://${subdomain}.serveousercontent.com"
-            else
-                forward="80:${target}"
-            fi
-            ;;
-        localhost.run)
-            #no name to ask for without an account, so the url only shows up
-            #in the output of the session itself
-            host="nokey@localhost.run"
-            forward="80:${target}"
-            ;;
-    esac
+_tunnel_now() {
+    date +%s
+}
 
-    if [ -n "${url}" ]; then
-        printf "%s\\n" "Forwarding ${url} -> ${target}"
-        [ X"${qr}" = X"no" ] || _tunnel_qr "${url}"
+_tunnel_span() { #seconds the way they are said: 45 s, 12 min 3 s, 2 h 10 min
+    awk -v s="${1}" 'BEGIN {
+        if (s < 60)        printf "%d s", s
+        else if (s < 3600) printf "%d min %d s", s / 60, s % 60
+        else               printf "%d h %d min", s / 3600, (s % 3600) / 60
+    }'
+}
+
+_tunnel_can_ask() { #is there anything here to ask a url with?
+    command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1
+}
+
+_tunnel_status_of() { #the http status a url answers with, nothing when nothing answers
+    if command -v curl >/dev/null 2>&1; then
+        curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${1}" 2>/dev/null | \
+            awk '$0 != "000"'
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -S -O /dev/null -T 10 --max-redirect=0 "${1}" 2>&1 | \
+            awk '$1 ~ /^HTTP\// {code = $2} END {if (code) print code}'
+    fi
+}
+
+_tunnel_answers() { #$1 url: does it give what the port itself gives? A provider's
+                    #own "no such tunnel" page is an answer too, and not this
+                    #port's. With nothing to ask with, a url that was printed
+                    #is taken at its word
+    _tunnel_can_ask || return 0
+    [ -n "${site}" ] || return 1
+    [ X"$(_tunnel_status_of "${1}${check}")" = X"${site}" ]
+}
+
+_tunnel_note() { #$1 provider, $2 what happened, $3 seconds: one line of the record
+    printf "%s\\t%s\\t%s\\t%s\\t%s\\n" "${now}" "${1}" "${2}" "${3}" "${name}" >> "${home}/record"
+}
+
+_tunnel_order() { #the providers, the one that has held best first, each with its
+                  #share, its tunnels, the seconds they held and its failed tries
+    if [ -n "${provider}" ]; then
+        printf "%s\\n" "${provider}"; return
+    fi
+    [ -f "${home}/record" ] || { mkdir -p "${home}" && : > "${home}/record"; }
+    awk -F"\t" -v now="$(_tunnel_now)" -v providers="${PROVIDERS}" -v retry="${TUNNEL_RETRY}" '
+        function settled(p) { return p == "srv.us" || p == "serveo" }
+        BEGIN { n = split(providers, listed, " ") }
+        {
+            #the whole record counts, and what happened lately counts more:
+            #a week ago half, two weeks ago a quarter. A provider is what it
+            #has been doing, and a bad month last year is not that
+            age = now - $1; if (age < 0) age = 0
+            w = exp(-0.6931 * age / 604800)
+            if ($3 == "down" || $3 == "stop") {
+                held[$2] += $4 * w; made[$2] += w; tunnels[$2]++; up[$2] += $4
+            }
+            if ($3 == "down") drops[$2] += w
+            if ($3 == "fail") { lost[$2] += ($4 + retry) * w; fails[$2]++ }
+        }
+        END {
+            for (i = 1; i <= n; i++) {
+                p = listed[i]
+                #what a drop costs past its own seconds: the page that did not
+                #load, and where the url is made up, the url to hand out again
+                cost = lost[p] + drops[p] * 60 + (settled(p) ? 0 : made[p] * 300)
+                #with no record the listed order stands: half an hour of having
+                #held, a little less the further down the list
+                share[p] = (held[p] + 1800 * (0.95 - 0.05 * i)) / (held[p] + cost + 1800)
+            }
+            for (i = 1; i <= n; i++) {
+                best = ""
+                for (j = 1; j <= n; j++) {
+                    p = listed[j]
+                    if (!(p in told) && (best == "" || share[p] > share[best])) best = p
+                }
+                told[best] = 1
+                printf "%s\t%d\t%d\t%d\t%d\n", best, share[best] * 100 + 0.5, tunnels[best], up[best], fails[best]
+            }
+        }' "${home}/record"
+}
+
+_tunnel_try() { #$1 provider: an ssh of its own in the background, what it says kept
+    case "${1}" in
+        srv.us)        _tt__host="srv.us";              _tt__forward="1:${target}" ;;
+        #serveo answers on serveousercontent.com, not on serveo.net: the
+        #tunnel is named there, the ssh endpoint is the other host
+        serveo)        _tt__host="serveo.net";          _tt__forward="${name}:80:${target}" ;;
+        tunnl.gg)      _tt__host="proxy.tunnl.gg";      _tt__forward="80:${target}" ;;
+        localhost.run) _tt__host="nokey@localhost.run"; _tt__forward="80:${target}" ;;
+    esac
+    _tt__provider="${1}"
+    #-T and no stdin: this ssh is one of several and none of them owns the
+    #terminal. accept-new takes a host seen for the first time, since nobody
+    #is there to answer the question, and still refuses one whose key changed
+    set -- -T -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=60 \
+        -o ConnectTimeout=15 -o ExitOnForwardFailure=yes
+    #the key is the tunnel's and the only one offered: hosts run by somebody
+    #else have no use for yours, and srv.us makes the url out of it. Not to
+    #serveo: it keeps a name for a key that was registered with it and for no
+    #other, so it is offered the ones ssh would offer anyway
+    [ X"${_tt__provider}" = X"serveo" ] || set -- "${@}" -i "${key}" -o IdentitiesOnly=yes
+    ssh "${@}" -R "${_tt__forward}" "${_tt__host}" </dev/null >"${run}/${_tt__provider}.said" 2>&1 &
+    printf "%s\\n" "${!}"   > "${run}/${_tt__provider}.pid"
+    printf "%s\\n" "${now}" > "${run}/${_tt__provider}.tried"
+}
+
+_tunnel_url_of() { #$1 provider: the url it handed out, read in what it said
+    case "${1}" in
+        srv.us)
+            tr -d '\r' < "${run}/${1}.said" | \
+                sed -n -e 's|^1: \(https://[^/ ]*\).*|\1|p' | sed -e 1q ;;
+        serveo) #read and not assumed: to a key it does not know serveo hands
+                #a url of its own making in place of the name it was asked for
+            tr -d '\r' < "${run}/${1}.said" | \
+                sed -n -e 's|.*Forwarding HTTP traffic from \(https://[^ ]*\).*|\1|p' | sed -e 1q ;;
+        tunnl.gg)
+            tr -d '\r' < "${run}/${1}.said" | \
+                sed -n -e 's|.*\(https://[a-z0-9-]*[a-z0-9]\.tunnl\.gg\).*|\1|p' | sed -e 1q ;;
+        localhost.run)
+            tr -d '\r' < "${run}/${1}.said" | \
+                sed -n -e 's|.*\(https://[a-z0-9.-]*\.lhr\.life\).*|\1|p' | sed -e 1q ;;
+    esac
+}
+
+_tunnel_forget() { #$1 provider: nothing of its last ssh is left
+    for _tf__what in pid tried url since asked missed; do
+        rm -f "${run:?}/${1:?}.${_tf__what}"
+    done
+}
+
+_tunnel_over() { #$1 provider, $2 seconds before it is tried again: its try
+                 #failed, or its tunnel dropped
+    kill "$(cat "${run}/${1}.pid")" 2>/dev/null
+    if [ -f "${run}/${1}.since" ]; then
+        _to__held="$((now - $(cat "${run}/${1}.since")))"
+        _tunnel_note "${1}" "down" "${_to__held}"
+        printf "%s\\n" "${PROGNAME}: ${1} dropped after $(_tunnel_span "${_to__held}")" >&2
     else
-        printf "%s\\n" "Forwarding -> ${target}, ${provider} prints the url below"
-        [ X"${qr}" = X"no" ] || printf "%s\\n" \
-            "${PROGNAME}: no qr, ${provider} names the tunnel and only it knows the url" >&2
+        _tunnel_note "${1}" "fail" "$((now - $(cat "${run}/${1}.tried")))"
+    fi
+    _tunnel_forget "${1}"
+    : > "${run}/${1}.failed"
+    printf "%s\\n" "$((now + ${2}))" > "${run}/${1}.next"
+}
+
+_tunnel_look() { #what every ssh has come to since the last look
+    site="$(_tunnel_status_of "http://${target}${check}")"
+    #a port that does not answer makes every url look dead, and that is not
+    #the providers' doing: nothing is judged until it answers again, and the
+    #tries get their patience back whole
+    if _tunnel_can_ask && [ -z "${site}" ]; then
+        [ -f "${run}/silent" ] || \
+            printf "%s\\n" "${PROGNAME}: nothing answers on ${target}, the tunnels wait for it" >&2
+        : > "${run}/silent"
+    elif [ -f "${run}/silent" ]; then
+        rm -f "${run:?}/silent"
+        for _tl__p in ${PROVIDERS}; do
+            [ -f "${run}/${_tl__p}.tried" ] && [ ! -f "${run}/${_tl__p}.since" ] && \
+                printf "%s\\n" "${now}" > "${run}/${_tl__p}.tried"
+        done
     fi
 
-    #no exec: the caller may want its shell back, and ssh already forwards the
-    #signals. StrictHostKeyChecking is left alone on purpose, a tunnel is not
-    #a reason to stop being told that a host key changed
-    ssh -o ServerAliveInterval=60 -o ConnectTimeout=15 -R "${forward}" "${host}"
+    for _tl__p in ${PROVIDERS}; do
+        [ -f "${run}/${_tl__p}.pid" ] || continue
+        if ! kill -0 "$(cat "${run}/${_tl__p}.pid")" 2>/dev/null; then
+            #a tunnel that dropped is asked for again at once, most come
+            #straight back; a try that failed waits its turn
+            if [ -f "${run}/${_tl__p}.since" ]; then
+                _tunnel_over "${_tl__p}" 0
+            else
+                _tunnel_over "${_tl__p}" "${TUNNEL_RETRY}"
+            fi
+            continue
+        fi
+        [ -f "${run}/silent" ] && continue
+        if [ -f "${run}/${_tl__p}.since" ]; then
+            [ "$((now - $(cat "${run}/${_tl__p}.asked")))" -ge "${TUNNEL_PROBE}" ] || continue
+            if _tunnel_answers "$(cat "${run}/${_tl__p}.url")"; then
+                printf "%s\\n" "${now}" > "${run}/${_tl__p}.asked"
+                rm -f "${run:?}/${_tl__p:?}.missed"
+            elif [ -f "${run}/${_tl__p}.missed" ]; then
+                #twice in a row: one question lost on the way is not a dead
+                #tunnel, and an ssh still running is not a live one
+                _tunnel_over "${_tl__p}" 0
+            else
+                : > "${run}/${_tl__p}.missed"
+            fi
+        else
+            [ -s "${run}/${_tl__p}.url" ] || _tunnel_url_of "${_tl__p}" > "${run}/${_tl__p}.url"
+            if [ -s "${run}/${_tl__p}.url" ] && _tunnel_answers "$(cat "${run}/${_tl__p}.url")"; then
+                printf "%s\\n" "${now}" > "${run}/${_tl__p}.since"
+                printf "%s\\n" "${now}" > "${run}/${_tl__p}.asked"
+                _tunnel_note "${_tl__p}" "up" "$((now - $(cat "${run}/${_tl__p}.tried")))"
+                #somebody answers: whoever failed before starts clean
+                for _tl__q in ${PROVIDERS}; do
+                    rm -f "${run:?}/${_tl__q:?}.failed"
+                done
+            elif [ "$((now - $(cat "${run}/${_tl__p}.tried")))" -ge "${TUNNEL_PATIENCE}" ]; then
+                _tunnel_over "${_tl__p}" "${TUNNEL_RETRY}"
+            fi
+        fi
+    done
+}
+
+_tunnel_decide() { #which providers to try, and which to close
+    _td__best=""
+    for _td__p in ${order}; do
+        [ -f "${run}/${_td__p}.since" ] && { _td__best="${_td__p}"; break; }
+    done
+
+    _td__want=""
+    if [ -z "${_td__best}" ]; then
+        #the order is read again when nobody answers and only then: while a
+        #tunnel holds, a better number somewhere else is no reason to move
+        if [ ! -f "${run}/nobody" ]; then
+            order="$(_tunnel_order | cut -f1 | tr '\n' ' ')"
+            : > "${run}/nobody"
+            #a tunnel just dropped: it is asked for again, and not alone
+            [ "${beside}" -lt "2" ] && beside="2"
+        fi
+        #everyone being tried has failed since somebody last answered: one
+        #more joins. This is also how the one that just dropped gets company
+        _td__n="0"; _td__all="yes"
+        for _td__p in ${order}; do
+            _td__n="$((_td__n + 1))"
+            [ "${_td__n}" -le "${beside}" ] || break
+            [ -f "${run}/${_td__p}.failed" ] || _td__all="no"
+        done
+        [ X"${_td__all}" = X"yes" ] && [ "${_td__n}" -gt "${beside}" ] && beside="$((beside + 1))"
+        _td__n="0"
+        for _td__p in ${order}; do
+            _td__n="$((_td__n + 1))"
+            [ "${_td__n}" -le "${beside}" ] || break
+            _td__want="${_td__want} ${_td__p}"
+        done
+    else
+        rm -f "${run:?}/nobody"
+        #what is still wanted is what is better than the best that answers.
+        #Past it: a try that lost the race is closed at once, and a tunnel
+        #that answers stays until the better one has held for a while
+        _td__past="no"
+        for _td__p in ${order}; do
+            if [ X"${_td__p}" = X"${_td__best}" ]; then
+                _td__past="yes"; continue
+            fi
+            if [ X"${_td__past}" = X"no" ]; then
+                _td__want="${_td__want} ${_td__p}"; continue
+            fi
+            [ -f "${run}/${_td__p}.pid" ] || continue
+            if [ ! -f "${run}/${_td__p}.since" ]; then
+                kill "$(cat "${run}/${_td__p}.pid")" 2>/dev/null
+                _tunnel_forget "${_td__p}"
+            elif [ "$((now - $(cat "${run}/${_td__best}.since")))" -ge "${TUNNEL_SETTLE}" ]; then
+                kill "$(cat "${run}/${_td__p}.pid")" 2>/dev/null
+                _tunnel_note "${_td__p}" "stop" "$((now - $(cat "${run}/${_td__p}.since")))"
+                _tunnel_forget "${_td__p}"
+                printf "%s\\n" "${PROGNAME}: ${_td__p} closed, ${_td__best} has held" >&2
+            fi
+        done
+        #the best of all carries it: the next time it fails it starts alone
+        [ -z "${_td__want}" ] && beside="1"
+    fi
+
+    wanted="${_td__want}"
+    for _td__p in ${_td__want}; do
+        [ -f "${run}/${_td__p}.pid" ] && continue
+        [ "${now}" -ge "$(cat "${run}/${_td__p}.next" 2>/dev/null || printf "0")" ] || continue
+        _tunnel_try "${_td__p}"
+    done
+}
+
+_tunnel_tell() { #say what answers when that changed
+    _tt__up=""
+    for _tt__p in ${order}; do
+        if [ -f "${run}/${_tt__p}.since" ]; then
+            _tt__url="$(cat "${run}/${_tt__p}.url")"
+            _tt__up="${_tt__up} ${_tt__url}"
+            #a url is announced when it starts to answer, and not again
+            #while it goes on answering
+            if ! grep -x -F -e "${_tt__url}" "${run}/told" >/dev/null 2>&1; then
+                printf "%s\\n" "Forwarding ${_tt__url} -> ${target} (${_tt__p})"
+                [ X"${qr}" = X"no" ] || _tunnel_qr "${_tt__url}"
+            fi
+        fi
+    done
+    : > "${run}/told"
+    for _tt__url in ${_tt__up}; do
+        printf "%s\\n" "${_tt__url}" >> "${run}/told"
+    done
+
+    #who is being tried: everyone wanted, in flight or waiting for its turn.
+    #Said when nobody answers and the list changed, kept for --status always
+    _tt__trying="$(printf "%s" "${wanted}" | sed -e 's/^ *//' -e 's/ /, /g')"
+    if [ -z "${_tt__up}" ] && [ X"${_tt__trying}" != X"$(cat "${run}/trying" 2>/dev/null)" ]; then
+        printf "%s\\n" "${PROGNAME}: no url answers, trying ${_tt__trying}" >&2
+    fi
+    printf "%s\\n" "${_tt__trying}" > "${run}/trying"
+}
+
+_tunnel_close() { #Ctrl-C, or whoever started this ending it
+    now="$(_tunnel_now)"
+    for _tc__p in ${PROVIDERS}; do
+        [ -f "${run}/${_tc__p}.pid" ] || continue
+        kill "$(cat "${run}/${_tc__p}.pid")" 2>/dev/null
+        #closed from here: time it held, and not a drop
+        [ -f "${run}/${_tc__p}.since" ] && \
+            _tunnel_note "${_tc__p}" "stop" "$((now - $(cat "${run}/${_tc__p}.since")))"
+    done
+    rm -rf "${run:?}"
+    #a made up name is not coming back, and neither is its key
+    [ X"${made_up}" = X"yes" ] && rm -f "${key:?}" "${key:?}.pub"
+    exit 0
+}
+
+_tunnel() { #keep a tunnel up until told to stop
+    key="${home}/keys/${name}"
+    run="${home}/run/${name}"
+    if [ -f "${run}/pid" ] && kill -0 "$(cat "${run}/pid")" 2>/dev/null; then
+        printf "%s\\n" "${PROGNAME}: ${name} is being kept already, ${PROGNAME} -S -s ${name} says where" >&2
+        exit 1
+    fi
+    rm -rf "${run:?}"
+    mkdir -p "${home}/keys" "${run}" || exit 1
+    chmod 700 "${home}/keys"
+    if [ ! -f "${key}" ]; then
+        ssh-keygen -q -t ed25519 -N "" -C "tunnel" -f "${key}" || exit 1
+    fi
+    printf "%s\\n" "${$}"      > "${run}/pid"
+    printf "%s\\n" "${target}" > "${run}/target"
+
+    trap _tunnel_close INT TERM HUP
+    order="$(_tunnel_order | cut -f1 | tr '\n' ' ')"
+    #the record is kept, and not left to grow: its last 20000 lines, under a
+    #megabyte, which is months of tunnels on a bad year
+    tail -n 20000 "${home}/record" > "${home}/record.kept" && \
+        mv "${home}/record.kept" "${home}/record"
+    beside="1"
+    : > "${run}/nobody"
+    while :; do
+        now="$(_tunnel_now)"
+        _tunnel_look
+        _tunnel_decide
+        _tunnel_tell
+        #waited on, and not slept through: a signal ends the wait at once
+        sleep "${TUNNEL_TICK}" &
+        wait "${!}"
+    done
+}
+
+_tunnel_status() { #the urls that answer right now, for one name or for every
+                   #tunnel being kept, and then the record. 0 when a url answers
+    _ts__answers="1"; _ts__kept="no"; now="$(_tunnel_now)"
+    for _ts__run in "${home}/run"/*; do
+        [ -f "${_ts__run}/pid" ] || continue
+        [ -z "${name}" ] || [ X"${_ts__run##*/}" = X"${name}" ] || continue
+        kill -0 "$(cat "${_ts__run}/pid")" 2>/dev/null || continue
+        _ts__kept="yes"
+        printf "%s\\n" "${_ts__run##*/} -> $(cat "${_ts__run}/target")"
+        for _ts__p in ${PROVIDERS}; do
+            [ -f "${_ts__run}/${_ts__p}.since" ] || continue
+            _ts__answers="0"
+            printf "%s\\n" "  $(cat "${_ts__run}/${_ts__p}.url") (${_ts__p}, for $(_tunnel_span "$((now - $(cat "${_ts__run}/${_ts__p}.since")))"))"
+        done
+        [ -s "${_ts__run}/trying" ] && [ -n "$(cat "${_ts__run}/trying")" ] && \
+            printf "%s\\n" "  trying $(cat "${_ts__run}/trying")"
+    done
+    [ X"${_ts__kept}" = X"yes" ] || printf "%s\\n" "no tunnel is being kept${name:+ as ${name}}"
+
+    printf "\\n%s\\n" "the record, the one that has held best first:"
+    _tunnel_order | while IFS="	" read -r _ts__p _ts__share _ts__tunnels _ts__held _ts__fails; do
+        printf "  %-14s %3s%%  %s tunnels, %s up, %s failed tries\\n" "${_ts__p}" \
+            "${_ts__share}" "${_ts__tunnels}" "$(_tunnel_span "${_ts__held}")" "${_ts__fails}"
+    done
+    return "${_ts__answers}"
 }
 
 if [ ! -t 0 ]; then
@@ -1160,13 +1539,13 @@ for arg in "${@}"; do #parse options
                 case "${2}" in
                     -*) _die "Option '${arg}' requires a parameter" ;;
                 esac
-                shift; subdomain="${1}"; [ "${1}" ] && shift
+                shift; name="${1}"; [ "${1}" ] && shift
             else
                 _die "Option '${arg}' requires a parameter"
             fi
             ;;
-        -s*)          subdomain="${1#-s}"; shift ;;
-        --subdomain*) subdomain="${1#--subdomain}"; shift ;;
+        -s*)          name="${1#-s}"; shift ;;
+        --subdomain*) name="${1#--subdomain}"; shift ;;
         '-p'|'--provider')
             if [ "${#}" -gt "1" ]; then
                 case "${2}" in
@@ -1177,9 +1556,23 @@ for arg in "${@}"; do #parse options
                 _die "Option '${arg}' requires a parameter"
             fi
             ;;
-        -p*)        provider="${1#-p}"; shift ;;
+        -p*)         provider="${1#-p}"; shift ;;
         --provider*) provider="${1#--provider}"; shift ;;
+        '-c'|'--check')
+            if [ "${#}" -gt "1" ]; then
+                case "${2}" in
+                    -*) _die "Option '${arg}' requires a parameter" ;;
+                esac
+                shift; check="${1}"; [ "${1}" ] && shift
+            else
+                _die "Option '${arg}' requires a parameter"
+            fi
+            ;;
+        -c*)      check="${1#-c}"; shift ;;
+        --check*) check="${1#--check}"; shift ;;
         -Q|--no-qr) qr="no"; shift ;;
+        -S|--status)         mode="status"; shift ;;
+        -l|--list-providers) mode="list"; shift ;;
         -U|--update)  _update; exit "${?}" ;;
         -v|--version) printf "%s\\n" "${PROGNAME} ${VERSION}"; exit ;;
         -h|--help)  _usage; exit ;;
@@ -1188,30 +1581,44 @@ for arg in "${@}"; do #parse options
 done
 
 ### validate options ###
-[ -z "${provider}" ] && provider="serveo"
+#the arguments are settled before anything is probed or connected: a wrong
+#flag should not cost a look at the network first
+case " ${PROVIDERS} " in
+    *" ${provider:-srv.us} "*) ;;
+    *) _die "${PROGNAME}: unknown provider '${provider}'" ;;
+esac
+case "${name}" in
+    *[!a-zA-Z0-9-]*) _die "${PROGNAME}: '${name}' is not a name: letters, digits and dashes" ;;
+esac
+case "${check}" in
+    ""|/*) ;;
+    *) _die "${PROGNAME}: '${check}' is not a path: it starts with /" ;;
+esac
+
+#the keys, the record and what is up right now. A cache, because all of it
+#can go and nobody would miss it: what goes with it is the history the order
+#comes out of, and the keys, so the urls srv.us makes out of them are new the
+#next time
+home="${XDG_CACHE_HOME:-${HOME}/.cache}/tunnel"
+
+case "${mode}" in
+    status) _tunnel_status; exit "${?}" ;;
+    list)   _tunnel_order | cut -f1; exit ;;
+esac
+
 #options only, with no port left, is the same as saying nothing at all
 [ "${#}" -eq "0" ]   && _die
 [ "${#}" -eq "1" ]   || _die "${PROGNAME}: one port at a time"
-
-#the arguments are settled before anything is probed or connected: a wrong
-#flag should not cost a look at the network first
-case "${provider}" in
-    serveo) ;;
-    localhost.run)
-        [ -n "${subdomain}" ] && _die "${PROGNAME}: localhost.run has no subdomains, drop -s" ;;
-    *) _die "${PROGNAME}: unknown provider '${provider}'" ;;
-esac
 
 port="${1##*:}"
 [ X"${port}" = X"${1}" ] && lhost="127.0.0.1" || lhost="${1%:*}"
 _is_int "${port}" || _die "${PROGNAME}: '${port}' is not a port"
 target="${lhost}:${port}"
 
-#a name has to exist before the url can be printed, and knowing the url before
-#the tunnel is up is worth more than whatever name serveo would have picked:
-#you can paste it, or draw it, without waiting
-[ -z "${subdomain}" ] && [ X"${provider}" = X"serveo" ] && \
-    subdomain="tunnel-$(_tunnel_rand)"
+#a name is what the urls hang from: serveo is asked for it, and the key srv.us
+#makes its url out of is kept under it. Made up when none is given, and then
+#the urls are new every time
+[ -z "${name}" ] && { name="tunnel-$(_tunnel_rand)"; made_up="yes"; }
 
 if [ X"${lhost}" = X"127.0.0.1" ] || [ X"${lhost}" = X"localhost" ]; then
     _tunnel_listening "${port}" || \
