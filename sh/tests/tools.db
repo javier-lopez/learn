@@ -912,14 +912,20 @@ chmod +x fake/curl
 PATH="${PWD}/fake:${PATH}" uimg wb.png >/dev/null 2>&1; test X"${?}" = X"1"
 test X"$(grep -c . fake/words)"                    = X"5"
 test X"$(grep -c -e '--connect-timeout 10 --max-time 60' fake/words)" = X"5"
-#every site on its own, reported and not asserted: a host that stops taking
-#anonymous uploads is not a defect in uimg, and the one assertion below is that
-#the first site to answer hands back the same picture. A site gets 15 seconds
-#here: this is a report, and a dead host should not cost the run its time
-for s in $(uimg -l); do u="$(timeout 15 uimg -s "${s}" wb.png 2>/dev/null)"; [ -n "${u}" ] && wget -q -T 15 -O site.png "${u}" && cmp -s wb.png site.png && r="ok" || r="FAILED"; printf "uimg %s: %s\n" "${s}" "${r}" >&2; rm -f site.png; done; :
-url="$(uimg wb.png)" && rm -rf wb.png && wget "${url}" -O wb.png
-test X"$(base64 wb.png 2>&1 | head -1)"   = X"${b64_1line}"
-test X"$(uimg wb.png wb.png 2>&1 |wc -l)" = X"2"
+#the order is kept and the first to answer wins: here the first host fails and the second hands a link, so the link is the second's and nobody after it is asked
+mkdir fake2
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${*}" >> "${0%/*}/words"' 'case "${*}" in' '    *freeimage.host*) printf "%s\n" "https://iili.io/fake.png" ;;' '    *) exit 28 ;;' 'esac' > fake2/curl
+chmod +x fake2/curl
+test X"$(PATH="${PWD}/fake2:${PATH}" uimg wb.png 2>/dev/null)" = X"https://iili.io/fake.png"
+test X"$(grep -c . fake2/words)"                   = X"2"
+#one link a picture
+test X"$(PATH="${PWD}/fake2:${PATH}" uimg wb.png wb.png 2>/dev/null | wc -l)" = X"2"
+#on the network every site is asked at once, and the first to hand the same picture back passes: one host that works is all
+#uimg needs, and the rest are not waited for. When none does, this fails and the hosts get looked at
+pids=""; for s in $(uimg -l); do timeout 60 sh -c 'u="$(uimg -s "${1}" wb.png 2>/dev/null)" && [ -n "${u}" ] && wget -q -T 15 -O "${1}.png" "${u}" && cmp -s wb.png "${1}.png" && : > "${1}.back"' sh "${s}" & pids="${pids} ${!}"; done
+i="0"; until ls ./*.back >/dev/null 2>&1 || [ "${i}" -ge "60" ]; do i="$((i + 1))"; sleep 1; done; kill ${pids} 2>/dev/null; wait ${pids} 2>/dev/null; :
+printf "uimg: the picture came back from %s\n" "$(ls ./*.back 2>/dev/null | sed -e 's|^\./||' -e 's|\.back$||' | tr '\n' ' ')" >&2
+test -n "$(ls ./*.back 2>/dev/null)"
 @end
 
 @begin{ussh}
