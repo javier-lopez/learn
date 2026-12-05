@@ -820,10 +820,11 @@ FAKE="${PWD}/fake"; export FAKE
 printf '%s\n' '#!/bin/sh' 'for a in "${@}"; do host="${a}"; done' 'host="${host#*@}"' 'printf "%s\n" "${host}" >> "${FAKE}/calls"' 'printf "%s %s\n" "${host}" "${*}" >> "${FAKE}/words"' '[ X"$(cat "${FAKE}/${host}" 2>/dev/null)" = X"up" ] || { printf "%s\n" "Warning: remote port forwarding failed for listen port 80"; exit 255; }' 'case "${host}" in' '    srv.us)         printf "%s\r\n" "1: https://key.srv.us/" ;;' '    serveo.net)     printf "%s\n" "Forwarding HTTP traffic from https://demo.serveousercontent.com" ;;' '    proxy.tunnl.gg) printf "%s\n" "  URL      https://happy-fox.tunnl.gg" ;;' '    localhost.run)  printf "%s\n" "abc123.app.lhr.life tunneled with tls termination, https://abc123.app.lhr.life" ;;' 'esac' 'exec sleep 600' > fake/ssh
 printf '%s\n' '#!/bin/sh' 'for a in "${@}"; do url="${a}"; done' 'case "${url}" in' '    http://127.0.0.1:8080/health) host="port" ;;' '    https://key.srv.us/health) host="srv.us" ;;' '    https://demo.serveousercontent.com/health) host="serveo.net" ;;' '    https://happy-fox.tunnl.gg/health) host="proxy.tunnl.gg" ;;' '    https://abc123.app.lhr.life/health) host="localhost.run" ;;' 'esac' 'if [ X"$(cat "${FAKE}/${host}" 2>/dev/null)" = X"up" ]; then printf "200"; elif [ X"${host}" = X"port" ]; then printf "000"; else printf "502"; fi' > fake/curl
 chmod +x fake/ssh fake/curl
-said() { for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do grep -F -e "${1}" said >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
+said() { i="0"; until grep -F -e "${1}" said >/dev/null 2>&1; do i="$((i + 1))"; [ "${i}" -le "150" ] || return 1; sleep 0.2; done; }
 printf "up\n" > fake/port
 printf "up\n" > fake/srv.us
-TUNNEL_TICK=1 TUNNEL_PATIENCE=3 TUNNEL_RETRY=2 TUNNEL_PROBE=1 TUNNEL_SETTLE=3 PATH="${FAKE}:${PATH}" timeout 300 tunnel -Q -s demo -c /health 8080 > said 2>&1 & keeper="${!}"
+#the keeper's clocks at their shortest: it looks five times a second, asks and tries again at every look, and a better provider has held after one second
+TUNNEL_TICK=0.2 TUNNEL_PATIENCE=2 TUNNEL_RETRY=0 TUNNEL_PROBE=0 TUNNEL_SETTLE=1 PATH="${FAKE}:${PATH}" timeout 300 tunnel -Q -s demo -c /health 8080 > said 2>&1 & keeper="${!}"
 #a block that fails further down takes its keeper with it, and the keeper its providers
 trap 'kill "${keeper}" 2>/dev/null; wait "${keeper}" 2>/dev/null' EXIT
 #@section{alone}
@@ -866,7 +867,7 @@ said "Forwarding https://abc123.app.lhr.life -> 127.0.0.1:8080 (localhost.run)"
 #a port that stops answering is not the providers' doing: the tunnel that held is kept
 printf "down\n" > fake/port
 said "tunnel: nothing answers on 127.0.0.1:8080, the tunnels wait for it"
-sleep 4
+sleep 1
 test X"$(grep -c 'localhost.run dropped' said)"                 = X"0"
 printf "up\n" > fake/port
 #@section{closing}
