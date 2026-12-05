@@ -878,6 +878,18 @@ test X"$(awk -F"\t" '$2 == "localhost.run" && $3 == "stop"' cache/tunnel/record 
 test X"$(tunnel -S -s demo | head -1)"                          = X"no tunnel is being kept as demo"
 #the key a name's urls hang from stays for the next time
 test -f cache/tunnel/keys/demo
+#@section{network}
+#on the network every provider is asked at once, each by a keeper of its own, and the first whose url answers what the port
+#answers passes: one provider that works is all a tunnel needs, and the rest are not waited for. When none does, this fails
+#and the providers get looked at. What is shown is an empty directory, served for as long as the race lasts
+mkdir www
+python3 -u -m http.server 0 --bind 127.0.0.1 --directory www > served 2>&1 & server="${!}"
+trap 'kill "${keeper}" ${server} ${racers} 2>/dev/null; wait "${keeper}" ${racers} 2>/dev/null' EXIT
+port=""; i="0"; until [ -n "${port}" ] || [ "${i}" -ge "50" ]; do port="$(sed -n -e 's/.* port \([0-9][0-9]*\).*/\1/p' served | sed -e 1q)"; i="$((i + 1))"; sleep 0.2; done; test -n "${port}"
+racers=""; for p in $(tunnel -l); do TUNNEL_TICK=0.5 timeout 60 tunnel -Q -p "${p}" "${port}" > "raced.${p}" 2>&1 & racers="${racers} ${!}"; done
+i="0"; until grep -l "^Forwarding https://" raced.* >/dev/null 2>&1 || [ "${i}" -ge "300" ]; do i="$((i + 1))"; sleep 0.2; done; kill ${racers} ${server} 2>/dev/null; wait ${racers} 2>/dev/null; :
+printf "tunnel: the first to answer was %s\n" "$(grep -h "^Forwarding https://" raced.* 2>/dev/null | sed -e 's/.*(\(.*\))$/\1/' | tr '\n' ' ')" >&2
+test -n "$(grep -l "^Forwarding https://" raced.* 2>/dev/null)"
 @end
 
 @begin{uimg}
