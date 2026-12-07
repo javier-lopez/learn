@@ -25,7 +25,7 @@
 #code/learn/sh/is/kernel-ck-ubuntu
 #...
 
-VERSION="2026.09.12-23:15"
+VERSION="2026.12.06-22:10"
 
 _basename() {
     [ -z "${1}" ] && return 1 || _basename__name="${1}"
@@ -104,11 +104,18 @@ _usage() {
     printf "%s\\n" "  -u, --user USER               remote user    [${USER}]"
     printf "%s\\n" "  -p, --port PORT               remote port    [22]"
     printf "%s\\n" "  -i, --identity-file FILE      ssh public key [${HOME}/.ssh/id_rsa]"
-    printf "%s\\n" "  -l, --log-file FILE           log file       [/tmp/${PROGNAME}.log ]"
+    printf "%s\\n" "  -l, --log-file FILE           log file       [RUNDIR/${PROGNAME}.log]"
+    printf "%s\\n" "  -k, --keep D,W,M              keep a snapshot of every good run in the remote"
+    printf "%s\\n" "                                server, the last D daily, W weekly, M monthly"
     printf "%s\\n" "  -v, --verbose                 verbose"
     printf "%s\\n" "  -h, --help                    show this help message and exit"
     printf "\\n"
     printf "%s\\n" "  local DIR|FILE                files to backup [${HOME}]"
+    printf "\\n"
+    printf "%s\\n" "A file DIR.${PROGNAME}.exclude beside DIR, when there is one, holds rsync"
+    printf "%s\\n" "exclude patterns for DIR. The lock and the default log live in RUNDIR:"
+    printf "%s\\n" "\\$BACKUP_REMOTE_RSYNC_DIR, else /run/${PROGNAME} for root, else the user's"
+    printf "%s\\n" "runtime dir. Exit 1 when a copy failed or a DIR|FILE was skipped."
 }
 
 _die() {
@@ -182,6 +189,7 @@ _backup() {
         cut -d':' -f1) \"mkdir backup 2>/dev/null; mkdir backup/$(hostname -f) 2>/dev/null\"")"
     _verbose "exec         : ${_backup__ssh_mkdir}"
     [ -z "${ommit_flag}" ] && eval "${_backup__ssh_mkdir}" | tee -a "${_backup__logfile}"
+    _backup__failed=""
 
     OLDIFS="${IFS}"
     IFS="|"
@@ -197,14 +205,20 @@ _backup() {
             *-) _backup__remotepath="${_backup__remotepath%?}" ;;
         esac
 
-        _verbose "exclude file : ${_backup_exclude_file}"
+        #an exclude file is optional: rsync ends at once on one it cannot open
+        if [ -f "${_backup_exclude_file}" ]; then
+            _backup__exclude="--exclude-from=${_backup_exclude_file}"
+            _verbose "exclude file : ${_backup_exclude_file}"
+        else
+            _backup__exclude=""
+        fi
         _verbose "realpath     : ${_backup__realpath}"
         _verbose "remotepath   : ${_backup__remotepath}"
 
         if [ -d "${_backup__realpath}" ]; then
             _backup__rsync="$(printf "%s %s %s %s %s %s" "rsync ${_backup__dry_run} -avz"  \
                 "-e \"ssh -p ${_backup__remote_port} -i ${_backup__sshkey}\" --partial" \
-                "--one-file-system --delete --exclude-from=${_backup_exclude_file}"     \
+                "--one-file-system --delete ${_backup__exclude}"     \
                 "${_backup__extra_flags}" \
                 "${_backup__realpath}/"   \
                 "${_backup__remote_user}@${_backup__remote_server}/${_backup__remotepath}")"
@@ -216,7 +230,20 @@ _backup() {
                "${_backup__remote_user}@${_backup__remote_server}/${_backup__remotepath}")"
         fi
         _verbose "exec         : ${_backup__rsync}"
-        [ -z "${ommit_flag}" ] && eval "${_backup__rsync}" | tee -a "${_backup__logfile}"
+        #rsync's exit is kept (a pipe into tee answers tee's) through a fd of
+        #its own, and its stderr goes to the log too; 24, files that vanished
+        #while they were copied, is a live tree's and no failure
+        if [ -z "${ommit_flag}" ]; then
+            exec 4>&1
+            _backup__status="$( { { eval "${_backup__rsync}" 2>&1; printf "%s\\n" "${?}" >&3; } | \
+                tee -a "${_backup__logfile}" >&4; } 3>&1)"
+            exec 4>&-
+            case "${_backup__status}" in
+                0|24) : ;;
+                *) _logger "[E]: the copy of ${_backup__realpath} failed (rsync exit ${_backup__status})"
+                   _backup__failed="true" ;;
+            esac
+        fi
     done
 
     IFS="${OLDIFS}"
@@ -229,8 +256,85 @@ _backup() {
     _logger "Total time: $(_printtime "${_backup_total_time}")"
     _logger "$(printf "%*s\\n" "34" ''  | tr ' ' =)"
 
-    rsync -e "ssh -p ${_backup__remote_port} -i ${_backup__sshkey}" \
-        "${_backup__logfile}" "${_backup__remote_user}@${_backup__remote_server}"
+    #a snapshot is of a whole backup: never of one a copy failed in, or one
+    #a path was skipped from
+    if [ -n "${keep}" ] && [ -z "${ommit_flag}${dryrun_flag}${_backup__failed}${skipped_flag}" ]; then
+        _snapshot "${_backup__remote_user}" "${_backup__remote_server}" \
+            "${_backup__remote_port}" "${_backup__sshkey}" "${keep}" || _backup__failed="true"
+    fi
+
+    if [ -z "${ommit_flag}" ]; then
+        rsync -e "ssh -p ${_backup__remote_port} -i ${_backup__sshkey}" \
+            "${_backup__logfile}" "${_backup__remote_user}@${_backup__remote_server}" || {
+            _logger "[E]: the log did not reach the remote server (rsync exit ${?})"
+            _backup__failed="true"; }
+    fi
+
+    #a copy that failed, or a path that was skipped, is the program's own
+    #failure, so whatever runs it (cron, a systemd unit) can tell
+    [ -z "${_backup__failed}${skipped_flag}" ]
+}
+
+_snapshot_expired() { #the snapshots (YYYY-MM-DD, one per line) past D,W,M
+    #kept: the newest D; the newest of each of the newest W weeks; the newest
+    #of each of the newest M months. A name that is not a date is never said
+    _snapshot_expired__keep="${1}"
+    awk '/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/' | sort -r | while read -r _snapshot_expired__day; do
+        printf "%s %s %s\\n" "${_snapshot_expired__day}" \
+            "$(date -d "${_snapshot_expired__day}" +%G-%V 2>/dev/null)" \
+            "${_snapshot_expired__day%-*}"
+    done | awk -v keep="${_snapshot_expired__keep}" '
+        BEGIN { split(keep, k, ",") }
+        {
+            kept = 0
+            if (NR <= k[1]) kept = 1
+            if (!($2 in weeks)  && nweeks  < k[2]) { weeks[$2];  nweeks++;  kept = 1 }
+            if (!($3 in months) && nmonths < k[3]) { months[$3]; nmonths++; kept = 1 }
+            if (!kept) print $1
+        }'
+}
+
+_snapshot() { #today's snapshot of the backup in the remote server, the old ones pruned
+    #hard links of the mirror just made (cp -al), in PATH.snapshots/YYYY-MM-DD
+    #beside it: a file rsync replaces later is a new file in the mirror, so a
+    #snapshot keeps the one it had, and costs only what changed since
+    _snapshot__ssh="ssh -p ${3} -i ${4} ${1}@${2%%:*}"
+    _snapshot__path="${2#*:}"
+    _snapshot__day="$(date +%Y-%m-%d)"
+    _snapshot__dir="${_snapshot__path}.snapshots"
+
+    _verbose "snapshot     : ${_snapshot__dir}/${_snapshot__day} (keep ${5})"
+    #made under another name and renamed: a snapshot is whole or is not there.
+    #The paths go unquoted, as rsync's do: the remote shell expands a ~
+    ${_snapshot__ssh} "mkdir -p ${_snapshot__dir} && \
+        $(_snapshot_rm "${_snapshot__dir}/${_snapshot__day}.tmp") && \
+        cp -al ${_snapshot__path} ${_snapshot__dir}/${_snapshot__day}.tmp && \
+        $(_snapshot_rm "${_snapshot__dir}/${_snapshot__day}") && \
+        mv ${_snapshot__dir}/${_snapshot__day}.tmp ${_snapshot__dir}/${_snapshot__day}" \
+        2>&1 | tee -a "${logfile}"
+    #the pipe answers tee's: the snapshot is asked for
+    if ! ${_snapshot__ssh} "test -d ${_snapshot__dir}/${_snapshot__day}"; then
+        _logger "[E]: no snapshot ${_snapshot__dir}/${_snapshot__day} was made in the remote server"
+        return 1
+    fi
+    _logger "snapshot: ${_snapshot__dir}/${_snapshot__day}"
+
+    _snapshot__expired="$(${_snapshot__ssh} "ls -1 ${_snapshot__dir}" | _snapshot_expired "${5}")"
+    for _snapshot__old in ${_snapshot__expired}; do
+        if ${_snapshot__ssh} "$(_snapshot_rm "${_snapshot__dir}/${_snapshot__old}")"; then
+            _logger "snapshot: ${_snapshot__dir}/${_snapshot__old} removed (past ${5})"
+        else
+            _logger "[E]: the snapshot ${_snapshot__dir}/${_snapshot__old} could not be removed"
+            return 1
+        fi
+    done
+}
+
+_snapshot_rm() { #the remote command that removes a snapshot, there or not
+    #its directories keep the modes of the ones copied, and one with no write
+    #bit cannot be emptied. Only the directories are opened: a file's mode is
+    #its inode's, shared with the mirror and every other snapshot
+    printf "%s" "{ [ ! -e ${1} ] || { find ${1} -type d ! -perm -u+w -exec chmod u+w {} + && rm -rf ${1}; }; }"
 }
 
 PROGNAME="$(_basename "${0}")"
@@ -395,6 +499,17 @@ for arg in "${@}"; do #parse options
             fi ;;
         -i*)              sshkey="${1#-i}";              shift ;;
         --identity-file*) sshkey="${1#--identity-file}"; shift ;;
+        '-k'|'--keep')
+            if [ "${#}" -gt "1" ]; then
+                case "${2}" in
+                    -*) _die "Option '${arg}' requires a parameter";;
+                esac
+                shift; keep="${1}"; [ "${1}" ] && shift
+            else
+                _die "Option '${arg}' requires a parameter"
+            fi ;;
+        -k*)     keep="${1#-k}";     shift ;;
+        --keep*) keep="${1#--keep}"; shift ;;
         '-l'|'--log-file')
             if [ "${#}" -gt "1" ]; then
                 case "${2}" in
@@ -416,14 +531,43 @@ elif ! command -v "ssh" >/dev/null; then
     printf "%s\\n" "install 'ssh' to run this program" >&2; exit 1
 fi
 
-exec 9>/tmp/"${PROGNAME}".lock #verify that only one instance is running
-[ X"${LOGNAME}" = X"root" ] && chmod 666 /tmp/"${PROGNAME}".lock
+[ -z "${remote_server}" ] && _die "${PROGNAME}: no remote server specified"
+
+case "${keep}" in
+    ""|[0-9]*,[0-9]*,[0-9]*) : ;;
+    *) _die "${PROGNAME}: --keep takes D,W,M, three numbers: '${keep}'" ;;
+esac
+case "${keep}" in
+    *[!0-9,]*|*,*,*,*) _die "${PROGNAME}: --keep takes D,W,M, three numbers: '${keep}'" ;;
+esac
+
+#the lock and the default log live in a directory of the caller's own (700),
+#never in /tmp: there any user of the host could have put a link first, and
+#root's were opened to every user (chmod 666). The first of these that can
+#be made: $BACKUP_REMOTE_RSYNC_DIR alone when given, else /run for root, the
+#user's runtime dir, the user's cache
+umask 077
+rundir=""
+if [ -n "${BACKUP_REMOTE_RSYNC_DIR}" ]; then
+    mkdir -p "${BACKUP_REMOTE_RSYNC_DIR}" 2>/dev/null && rundir="${BACKUP_REMOTE_RSYNC_DIR}"
+else
+    [ "$(id -u)" -eq "0" ] && mkdir -p "/run/${PROGNAME}" 2>/dev/null && rundir="/run/${PROGNAME}"
+    [ -z "${rundir}" ] && [ -n "${XDG_RUNTIME_DIR}" ] && \
+        mkdir -p "${XDG_RUNTIME_DIR}/${PROGNAME}" 2>/dev/null && rundir="${XDG_RUNTIME_DIR}/${PROGNAME}"
+    [ -z "${rundir}" ] && mkdir -p "${HOME}/.cache/${PROGNAME}" 2>/dev/null && \
+        rundir="${HOME}/.cache/${PROGNAME}"
+fi
+if [ -z "${rundir}" ]; then
+    printf "%s\\n" "${PROGNAME}: no directory of its own could be made for its lock and log" >&2; exit 1
+fi
+
+exec 9>"${rundir}/${PROGNAME}.lock" #verify that only one instance is running
 if ! flock -n 9; then #http://mywiki.wooledge.org/BashFAQ/045
     printf "%s\\n" "${PROGNAME}: another instance is running";
     exit 1
 fi
 
-[ -z "${logfile}" ]     && logfile="/tmp/${PROGNAME}.log"
+[ -z "${logfile}" ]     && logfile="${rundir}/${PROGNAME}.log"
 [ -z "${remote_user}" ] && remote_user="${USER}"
 [ -z "${remote_port}" ] && remote_port="22"
 
@@ -451,7 +595,7 @@ if [ -z "${1}" ]; then
     files="${HOME}"
 else
     for file; do
-        [ ! -r "${file}" ] && { _logger "[W]: ${file} does not exist or is not readable, skipping"; continue; }
+        [ ! -r "${file}" ] && { _logger "[W]: ${file} does not exist or is not readable, skipping"; skipped_flag="true"; continue; }
         files="${file}""|""${files}"
     done
 fi
@@ -502,7 +646,5 @@ _verbose "remote server: ${remote_server}"
 _verbose "remote port  : ${remote_port}"
 _verbose "ssh key      : ${sshkey}"
 _verbose "log          : ${logfile}"
-
-[ X"${LOGNAME}" = X"root" ] && chmod 666 "${logfile}"
 
 _backup "${files}" "${remote_user}" "${remote_server}" "${remote_port}" "${sshkey}" "${logfile}"
