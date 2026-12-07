@@ -14,7 +14,7 @@
 
 #the tunnel lives as long as this command does: Ctrl-C closes it.
 
-VERSION="2026.12.05-15:45"
+VERSION="2026.12.06-22:50"
 PROVIDERS="srv.us serveo tunnl.gg localhost.run"
 
 #seconds. Read from the environment because the tests cannot wait on a real
@@ -1205,12 +1205,136 @@ _tunnel_order() { #the providers, the one that has held best first, each with it
         }' "${TUNNEL_HOME}/record"
 }
 
+_tunnel_front_py() { #what stands between ssh and the port
+    cat <<'FRONTEOF'
+import os, socket, sys, threading, time
+
+# front.py HOST PORT FILE PID: every connection is passed on to HOST:PORT, each
+# request in it told to have come over https when it does not say how it came.
+# Only a request's head is read: bodies, answers and what follows an upgrade
+# go by untouched. The port this listens on is written to FILE. It ends when
+# PID, the keeper, is gone.
+host, port, said, keeper = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
+ADD = b"X-Forwarded-Proto: https"
+
+def end(*socks):
+    for s in socks:
+        try: s.shutdown(socket.SHUT_RDWR)
+        except OSError: pass
+        s.close()
+
+def raw(src, dst):
+    while True:
+        data = src.recv(65536)
+        if not data: return
+        dst.sendall(data)
+
+class Reader:
+    def __init__(self, sock): self.sock, self.buf = sock, b""
+    def more(self):
+        data = self.sock.recv(65536)
+        self.buf += data
+        return bool(data)
+    def until(self, mark, limit=1 << 20):
+        while mark not in self.buf:
+            if len(self.buf) > limit or not self.more(): return None
+        got, self.buf = self.buf.split(mark, 1)
+        return got
+    def pass_on(self, n, dst):
+        while n > 0:
+            if not self.buf and not self.more(): return False
+            dst.sendall(self.buf[:n])
+            n, self.buf = n - len(self.buf[:n]), self.buf[n:]
+        return True
+
+def requests(client, app):
+    r = Reader(client)
+    while True:
+        head = r.until(b"\r\n\r\n")
+        if head is None: break
+        lines = head.split(b"\r\n")
+        fields = {}
+        for line in lines[1:]:
+            name, _, value = line.partition(b":")
+            fields[name.strip().lower()] = value.strip().lower()
+        if b"x-forwarded-proto" not in fields: lines.insert(1, ADD)
+        app.sendall(b"\r\n".join(lines) + b"\r\n\r\n")
+        if b"upgrade" in fields or lines[0].startswith(b"CONNECT "): break
+        if b"chunked" in fields.get(b"transfer-encoding", b""):
+            while True:
+                size = r.until(b"\r\n")
+                if size is None: return
+                app.sendall(size + b"\r\n")
+                n = int(size.split(b";")[0], 16)
+                if n == 0:
+                    while True:
+                        trailer = r.until(b"\r\n")
+                        if trailer is None: return
+                        app.sendall(trailer + b"\r\n")
+                        if not trailer: break
+                    break
+                if not r.pass_on(n + 2, app): return
+        elif not r.pass_on(int(fields.get(b"content-length", b"0")), app): return
+    app.sendall(r.buf)
+    raw(client, app)
+
+def serve(client):
+    try: app = socket.create_connection((host, port))
+    except OSError: return end(client)
+    def back():
+        try: raw(app, client)
+        except OSError: pass
+        end(app, client)
+    threading.Thread(target=back, daemon=True).start()
+    try:
+        requests(client, app)
+        app.shutdown(socket.SHUT_WR)
+    except (OSError, ValueError): end(app, client)
+
+def watch():
+    while True:
+        try: os.kill(keeper, 0)
+        except OSError: os._exit(0)
+        time.sleep(5)
+
+door = socket.socket()
+door.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+door.bind(("127.0.0.1", 0))
+door.listen(64)
+with open(said, "w") as f: f.write("%d\n" % door.getsockname()[1])
+threading.Thread(target=watch, daemon=True).start()
+while True:
+    threading.Thread(target=serve, args=(door.accept()[0],), daemon=True).start()
+FRONTEOF
+}
+
+_tunnel_front() { #a provider may pass a request on without saying it came over
+                  #https (srv.us does), and a site that is not told takes itself
+                  #for an http one: its own links come out http, and a form sent
+                  #from the https page is refused as another site's. So ssh is
+                  #pointed at a front that says it. With no python3 there is no
+                  #front, and ssh is pointed at the port as before
+    through="${target}"
+    command -v python3 >/dev/null 2>&1 || return 0
+    _tunnel_front_py | python3 - "${lhost}" "${port}" "${run}/front" "${$}" >/dev/null 2>&1 &
+    printf "%s\\n" "${!}" > "${run}/front.pid"
+    _tfr__i="0"
+    until [ -s "${run}/front" ] || [ "${_tfr__i}" -ge "30" ]; do
+        _tfr__i="$((_tfr__i + 1))"; sleep 0.1
+    done
+    if [ -s "${run}/front" ]; then
+        through="127.0.0.1:$(cat "${run}/front")"
+    else
+        printf "%s\\n" "${PROGNAME}: no front came up, requests go to ${target} as the provider sends them" >&2
+    fi
+}
+
 _tunnel_try() { #$1 provider: an ssh of its own in the background, what it says kept
     case "${1}" in
-        srv.us)        _tt__host="srv.us";              _tt__forward="1:${target}" ;;
-        serveo)        _tt__host="serveo.net";          _tt__forward="${name}:80:${target}" ;;
-        tunnl.gg)      _tt__host="proxy.tunnl.gg";      _tt__forward="80:${target}" ;;
-        localhost.run) _tt__host="nokey@localhost.run"; _tt__forward="80:${target}" ;;
+        srv.us)        _tt__host="srv.us";              _tt__forward="1:${through}" ;;
+        serveo)        _tt__host="serveo.net";          _tt__forward="${name}:80:${through}" ;;
+        tunnl.gg)      _tt__host="proxy.tunnl.gg";      _tt__forward="80:${through}" ;;
+        localhost.run) _tt__host="nokey@localhost.run"; _tt__forward="80:${through}" ;;
     esac
     _tt__provider="${1}"
     #-T and no stdin: this ssh is one of several and none of them owns the
@@ -1430,6 +1554,7 @@ _tunnel_close() { #Ctrl-C, or whoever started this ending it
         [ -f "${run}/${_tc__p}.since" ] && \
             _tunnel_note "${_tc__p}" "stop" "$((now - $(cat "${run}/${_tc__p}.since")))"
     done
+    [ -f "${run}/front.pid" ] && kill "$(cat "${run}/front.pid")" 2>/dev/null
     rm -rf "${run:?}"
     #a made up name is not coming back, and neither is its key
     [ X"${made_up}" = X"yes" ] && rm -f "${key:?}" "${key:?}.pub"
@@ -1453,6 +1578,7 @@ _tunnel() { #keep a tunnel up until told to stop
     printf "%s\\n" "${target}" > "${run}/target"
 
     trap _tunnel_close INT TERM HUP
+    _tunnel_front
     order="$(_tunnel_order | cut -f1 | tr '\n' ' ')"
     #the record is kept, and not left to grow: its last 20000 lines, under a
     #megabyte, which is months of tunnels on a bad year
