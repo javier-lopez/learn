@@ -881,6 +881,40 @@ test X"$(awk -F"\t" '$2 == "localhost.run" && $3 == "stop"' cache/tunnel/record 
 test X"$(tunnel -S -s demo | head -1)"                          = X"no tunnel is being kept as demo"
 #the key a name's urls hang from stays for the next time
 test -f cache/tunnel/keys/demo
+#@section{front}
+#a provider may pass a request on without saying it came over https, and the site then takes itself for an http one. So ssh
+#is pointed at a front of the tunnel's own, which says it to the port when the provider did not. Here a port that keeps the
+#headers it was sent, an ssh that plays srv.us, and a curl that is the real one for this machine and a 200 for any url
+printf '%s\n' 'import http.server' 'class H(http.server.BaseHTTPRequestHandler):' '    protocol_version = "HTTP/1.1"' '    def do_GET(s):' '        s.rfile.read(int(s.headers.get("Content-Length", 0)))' '        open("heads", "a").write(str(s.headers))' '        s.send_response(200); s.send_header("Content-Length", "0"); s.end_headers()' '    do_POST = do_GET' '    def log_message(s, *a): pass' 'h = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); print(h.server_port, flush=True); h.serve_forever()' > keeps.py
+python3 -u keeps.py > kept 2>&1 & server="${!}"
+port=""; i="0"; until [ -n "${port}" ] || [ "${i}" -ge "50" ]; do port="$(sed -e 1q kept)"; i="$((i + 1))"; sleep 0.2; done; test -n "${port}"
+mkdir real; REAL_CURL="$(command -v curl)"; export REAL_CURL; ln -s "${FAKE}/ssh" real/ssh
+printf '%s\n' '#!/bin/sh' 'for a in "${@}"; do url="${a}"; done' 'case "${url}" in' '    http://127.0.0.1:*) exec "${REAL_CURL}" "${@}" ;;' '    *) printf "200" ;;' 'esac' > real/curl; chmod +x real/curl
+: > fake/words; printf "up\n" > fake/srv.us
+TUNNEL_TICK=0.2 TUNNEL_PATIENCE=2 TUNNEL_RETRY=0 TUNNEL_PROBE=0 TUNNEL_SETTLE=1 PATH="${PWD}/real:${PATH}" timeout 300 tunnel -Q -p srv.us -s seen -c /health "${port}" > said 2>&1 & keeper="${!}"
+trap 'kill "${keeper}" ${server} 2>/dev/null; wait "${keeper}" 2>/dev/null' EXIT
+#what is said and what is kept name the port, and ssh is handed the front
+said "Forwarding https://key.srv.us -> 127.0.0.1:${port} (srv.us)"
+test X"$(tunnel -S -s seen | head -1)"                          = X"seen -> 127.0.0.1:${port}"
+front="$(cat cache/tunnel/run/seen/front)"; test -n "${front}"; test X"${front}" != X"${port}"
+test X"$(grep -c -e " -R 1:127.0.0.1:${front} srv.us$" fake/words)" = X"1"
+#a request that does not say how it came is said to have come over https, once
+: > heads; curl -s "http://127.0.0.1:${front}/health"
+test X"$(grep -i -c '^X-Forwarded-Proto: https' heads)"         = X"1"
+test X"$(grep -i -c "^Host: 127.0.0.1:${front}" heads)"         = X"1"
+#one that says it is left as it came
+: > heads; curl -s -H 'X-Forwarded-Proto: http' "http://127.0.0.1:${front}/health"
+test X"$(grep -i '^X-Forwarded-Proto:' heads | tr -d '\r')"     = X"X-Forwarded-Proto: http"
+#every request of a connection that is used again, with a body or with none
+: > heads; curl -s -d 'a=1' "http://127.0.0.1:${front}/health" -: -d 'b=2' "http://127.0.0.1:${front}/health" -: "http://127.0.0.1:${front}/health"
+test X"$(grep -i -c '^X-Forwarded-Proto: https' heads)"         = X"3"
+#a body sent in chunks arrives whole, and what follows it is still a request
+: > heads; printf '%s' 'a=1' | curl -s -H 'Transfer-Encoding: chunked' --data-binary @- "http://127.0.0.1:${front}/health" -: "http://127.0.0.1:${front}/health"
+test X"$(grep -i -c '^X-Forwarded-Proto: https' heads)"         = X"2"
+#the front goes with its keeper
+kill "${keeper}"; wait "${keeper}"; test ! -d cache/tunnel/run/seen
+curl -s --max-time 2 "http://127.0.0.1:${front}/health"; test X"${?}" != X"0"
+kill "${server}"
 #@section{network}
 #on the network every provider is asked at once, each by a keeper of its own, and the first whose url answers what the port
 #answers passes: one provider that works is all a tunnel needs, and the rest are not waited for. When none does, this fails
