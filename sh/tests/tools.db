@@ -24,6 +24,9 @@ test X"$(printf "%s" '-p' | backup-remote-rsync 2>&1|head -1)"   = X"Option '-p'
 test X"$(backup-remote-rsync -i 2>&1|head -1)"                   = X"Option '-i' requires a parameter"
 test X"$(printf "%s" '-l' | backup-remote-rsync | head -1)"      = X""
 test X"$(printf "%s" '-l' | backup-remote-rsync 2>&1|head -1)"   = X"Option '-l' requires a parameter"
+test X"$(backup-remote-rsync -k 2>&1|head -1)"                   = X"Option '-k' requires a parameter"
+backup-remote-rsync -r localhost -k 7,4; test X"${?}"            = X"1"
+test X"$(backup-remote-rsync -r localhost -k 7,x,6 2>&1|head -1)" = X"backup-remote-rsync: --keep takes D,W,M, three numbers: '7,x,6'"
 @end
 
 @begin{bin-dpkg-rdeps}
