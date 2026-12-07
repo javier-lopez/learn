@@ -25,7 +25,7 @@
 #code/learn/sh/is/kernel-ck-ubuntu
 #...
 
-VERSION="2026.12.06-22:10"
+VERSION="2026.12.06-23:20"
 
 _basename() {
     [ -z "${1}" ] && return 1 || _basename__name="${1}"
@@ -295,20 +295,24 @@ _snapshot_expired() { #the snapshots (YYYY-MM-DD, one per line) past D,W,M
 }
 
 _snapshot() { #today's snapshot of the backup in the remote server, the old ones pruned
-    #hard links of the mirror just made (cp -al), in PATH.snapshots/YYYY-MM-DD
-    #beside it: a file rsync replaces later is a new file in the mirror, so a
-    #snapshot keeps the one it had, and costs only what changed since
+    #hard links of the mirror just made (cp -al), in PATH/snapshots/YYYY-MM-DD:
+    #inside the backup's own directory, so a host has one directory in the
+    #server, and holding everything of PATH but snapshots itself. A file
+    #rsync replaces later is a new file in the mirror, so a snapshot keeps
+    #the one it had, and costs only what changed since
     _snapshot__ssh="ssh -p ${3} -i ${4} ${1}@${2%%:*}"
     _snapshot__path="${2#*:}"
     _snapshot__day="$(date +%Y-%m-%d)"
-    _snapshot__dir="${_snapshot__path}.snapshots"
+    _snapshot__dir="${_snapshot__path}/snapshots"
 
     _verbose "snapshot     : ${_snapshot__dir}/${_snapshot__day} (keep ${5})"
     #made under another name and renamed: a snapshot is whole or is not there.
     #The paths go unquoted, as rsync's do: the remote shell expands a ~
     ${_snapshot__ssh} "mkdir -p ${_snapshot__dir} && \
         $(_snapshot_rm "${_snapshot__dir}/${_snapshot__day}.tmp") && \
-        cp -al ${_snapshot__path} ${_snapshot__dir}/${_snapshot__day}.tmp && \
+        mkdir ${_snapshot__dir}/${_snapshot__day}.tmp && \
+        find ${_snapshot__path} -mindepth 1 -maxdepth 1 ! -name snapshots \
+            -exec cp -al -t ${_snapshot__dir}/${_snapshot__day}.tmp {} + && \
         $(_snapshot_rm "${_snapshot__dir}/${_snapshot__day}") && \
         mv ${_snapshot__dir}/${_snapshot__day}.tmp ${_snapshot__dir}/${_snapshot__day}" \
         2>&1 | tee -a "${logfile}"
