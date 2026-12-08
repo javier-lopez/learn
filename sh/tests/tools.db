@@ -27,6 +27,16 @@ test X"$(printf "%s" '-l' | backup-remote-rsync 2>&1|head -1)"   = X"Option '-l'
 test X"$(backup-remote-rsync -k 2>&1|head -1)"                   = X"Option '-k' requires a parameter"
 backup-remote-rsync -r localhost -k 7,4; test X"${?}"            = X"1"
 test X"$(backup-remote-rsync -r localhost -k 7,x,6 2>&1|head -1)" = X"backup-remote-rsync: --keep takes D,W,M, three numbers: '7,x,6'"
+#a copy compares each file by its content: a file changed at the same size and
+#mtime second reaches the backup (rsync's quick check had kept the old bytes).
+#The remote server is this host, reached by an ssh that runs its command here
+mkdir -p bin src remote home; : > key
+printf '%s\n' '#!/bin/sh' 'while [ $# -gt 0 ]; do case "$1" in -p|-i|-o|-l) shift 2 ;; -*) shift ;; *) break ;; esac; done' 'shift' 'cd "$HOME" && exec sh -c "$*"' > bin/ssh; chmod +x bin/ssh
+printf '%061d\n' 1 > src/prefix; touch -d @1765177222 src/prefix
+HOME="${PWD}/home" PATH="${PWD}/bin:${PATH}" backup-remote-rsync -r "localhost:${PWD}/remote" -u u -i "${PWD}/key" -l "${PWD}/log" "${PWD}/src" >/dev/null 2>&1 </dev/null
+printf '%061d\n' 2 > src/prefix; touch -d @1765177222 src/prefix
+HOME="${PWD}/home" PATH="${PWD}/bin:${PATH}" backup-remote-rsync -r "localhost:${PWD}/remote" -u u -i "${PWD}/key" -l "${PWD}/log" "${PWD}/src" >/dev/null 2>&1 </dev/null
+cmp src/prefix remote/root-*-src/prefix
 @end
 
 @begin{bin-dpkg-rdeps}

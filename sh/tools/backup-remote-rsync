@@ -215,15 +215,20 @@ _backup() {
         _verbose "realpath     : ${_backup__realpath}"
         _verbose "remotepath   : ${_backup__remotepath}"
 
+        #--checksum: a file is the backup's copy only when its bytes are.
+        #rsync's quick check (size and mtime to the second) keeps the old
+        #copy of a file changed at the same size within the same second, and
+        #a snapshot links it. The price: every file is read on both sides on
+        #every run
         if [ -d "${_backup__realpath}" ]; then
-            _backup__rsync="$(printf "%s %s %s %s %s %s" "rsync ${_backup__dry_run} -avz"  \
+            _backup__rsync="$(printf "%s %s %s %s %s %s" "rsync ${_backup__dry_run} -avz --checksum"  \
                 "-e \"ssh -p ${_backup__remote_port} -i ${_backup__sshkey}\" --partial" \
                 "--one-file-system --delete ${_backup__exclude}"     \
                 "${_backup__extra_flags}" \
                 "${_backup__realpath}/"   \
                 "${_backup__remote_user}@${_backup__remote_server}/${_backup__remotepath}")"
         elif [ -f "${_backup__realpath}" ]; then
-            _backup__rsync="$(printf "%s %s %s %s %s" "rsync ${_backup__dry_run} -avz"   \
+            _backup__rsync="$(printf "%s %s %s %s %s" "rsync ${_backup__dry_run} -avz --checksum"   \
                "-e \"ssh -p ${_backup__remote_port} -i ${_backup__sshkey}\" --partial"   \
                "--one-file-system --delete --partial ${_backup__extra_flags}"            \
                "${_backup__realpath}" \
