@@ -31,3 +31,12 @@ A run that stopped says so on the line above it, in the column it runs in and
 on the line that ends it, and never reports the block as passed.
 
 A section is a comment in the block, `#@section{name}`, naming what follows it.
+
+Blocks on the network
+---------------------
+
+A block that asks the network for something has the comment `#@network` in it.
+Those start together in the background when the run does, while the rest go one
+by one, and are reported at the end. Each has a sandbox, a `HOME` and a
+`TMPDIR` of its own and no display. They have 90 seconds from the start of the
+run, or `TESTS_NETWORK_LIMIT`; one that has not ended by then fails by name.
