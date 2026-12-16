@@ -7,7 +7,7 @@
 
 #TODO 27-02-2015 08:23 >> try to match CHECKSUMS without downloading files (Content-MD5, md5sum.txt, etc)
 
-VERSION="2026.12.16-12:30"
+VERSION="2026.12.16-12:45"
 
 #Search engines come and go. google and ftplike were here until 2026: google
 #serves results to javascript now and answers a plain client with a page that
@@ -383,7 +383,7 @@ _update() { #replace this file with the one in the repo, when that one is newer
     #the rename is atomic because it never crosses a filesystem. The
     #certificate is checked and curl is told to fail on a 404 instead of
     #handing over the error page. stderr is left alone so you read why it failed
-    _u__new="$(wget -q -O- "${_u__url}" || curl -fsS "${_u__url}")" || { \
+    _u__new="$(wget -q -T 10 -O- "${_u__url}" || curl --connect-timeout 10 --max-time 60 -fsS "${_u__url}")" || { \
         printf "%s\\n" \
         "ERROR: Failed to fetch update, please try later or update manually" >&2
         return 1; }

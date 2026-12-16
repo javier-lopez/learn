@@ -370,6 +370,14 @@ test X"$(printf "%s" '--help' | fu-search  | head -1)"  = X"Usage: fu-search [op
 test X"$(fu-search -cui | head -1)"                     = X""
 test X"$(fu-search -cui 2>&1|head -1)"                  = X"fu-search: unrecognized option '-cui'"
 test X"$(printf "%s" '-cui' | fu-search  2>&1|head -1)" = X"fu-search: unrecognized option '-cui'"
+#every request has a time limit, the searches and the update, so a site that stopped answering costs seconds
+mkdir fake
+printf '%s\n' '#!/bin/sh' 'printf "%s %s\n" "${0##*/}" "${*}" >> "${0%/*}/words"' 'exit 4' > fake/curl
+chmod +x fake/curl && cp fake/curl fake/wget
+PATH="${PWD}/fake:${PATH}" fu-search grep; PATH="${PWD}/fake:${PATH}" fu-search -c grep; :
+PATH="${PWD}/fake:${PATH}" fu-search -U >/dev/null 2>&1; test X"${?}" = X"1"
+test X"$(grep -c -e '^curl --connect-timeout 10 --max-time [36]0 ' fake/words)" = X"3"
+test X"$(grep -c -e '^wget -q -T 10 ' fake/words)" = X"1"
 @end
 
 @begin{fuck}
@@ -639,6 +647,12 @@ test X"$(share-backup -P 2>&1|head -1)"    = X"Option '-P' requires a parameter"
 test X"$(share-backup -c 2>&1|head -1)"    = X"Option '-c' requires a parameter"
 test X"$(share-backup stop)"               = X""
 test X"$(share-backup stop 2>&1)"          = X"No instance found"
+#with no simple-httpd around it is downloaded, and each of the four tries has a time limit
+mkdir fake
+printf '%s\n' '#!/bin/sh' 'printf "%s %s\n" "${0##*/}" "${*}" >> "${0%/*}/words"' 'exit 4' > fake/curl
+chmod +x fake/curl && cp fake/curl fake/wget
+PATH="${PWD}/fake:../../tools:/bin:/usr/bin" share-backup fake >/dev/null 2>&1; test X"${?}" = X"1"
+test X"$(grep -c -e '^wget -q -t 3 -T 10 ' -e '^curl --connect-timeout 10 --max-time 60 ' fake/words)" = X"4"
 mkdir foo && printf "%s" "o@o" > foo/cui
 share-backup -u cui -p 6230 -P cui foo; test X"${?}" = X"0"
 sleep 1
