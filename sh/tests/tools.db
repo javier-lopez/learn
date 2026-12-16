@@ -347,6 +347,7 @@ test X"$(cat cuicui)" = X"o@o/" && test X"$(cat cuakcuak)" = X"\oVo" && test X"$
 @end
 
 @begin{fu-search}
+#@network
 fu-search; test X"${?}"                                 = X"1"
 fu-search -h; test X"${?}"                              = X"0"
 printf "%s" '-h' | fu-search; test X"${?}"              = X"0"
@@ -778,6 +779,7 @@ test X"$(cat foo/bar/rar/XaMTWGfu89iQpJk6)" = X"3"
 @end
 
 @begin{tunnel}
+#@network
 #the keys, the record and what is up are kept under the sandbox, and not under the home of whoever runs this
 XDG_CACHE_HOME="${PWD}/cache"; export XDG_CACHE_HOME
 tunnel; test X"${?}"                                            = X"1"
@@ -944,6 +946,7 @@ test -n "$(grep -l "^Forwarding https://" raced.* 2>/dev/null)"
 @end
 
 @begin{uimg}
+#@network
 uimg; test X"${?}"                                 = X"1"
 uimg -h ; test X"${?}"                             = X"0"
 printf "%s" '-h' | uimg; test X"${?}"              = X"0"
@@ -1074,6 +1077,7 @@ bash -c '. ../../tools/wcd --nonsense >/dev/null 2>&1'; test X"${?}" = X"1"
 @end
 
 @begin{wget-finder}
+#@network
 wget-finder; test X"${?}"                     = X"1"
 wget-finder  -h; test X"${?}"                 = X"0"
 printf "%s" '-h' | wget-finder; test X"${?}"  = X"0"
