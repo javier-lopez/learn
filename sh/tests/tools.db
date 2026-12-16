@@ -543,6 +543,8 @@ pass=$(mkpass 1)   && test X"${#pass}" = X"1"
 pass=$(mkpass 16)  && test X"${#pass}" = X"16"
 pass=$(mkpass 100) && test X"${#pass}" = X"100"
 pass=$(mkpass 0)   ;  test X"${#pass}" = X"0"
+pass=$(LC_ALL=en_US.UTF-8 mkpass 1000)    && test "$(printf "%s" "${pass}" | LC_ALL=C tr -d '!-~' | wc -c)" -eq "0"
+pass=$(LC_ALL=en_US.UTF-8 mkpass -a 1000) && test "$(printf "%s" "${pass}" | LC_ALL=C tr -d '0-9A-Za-z' | wc -c)" -eq "0"
 @end
 
 @begin{mvs}
