@@ -1123,12 +1123,26 @@ rm -rf *.tar.gz
 wget-finder -O file libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709 libssh2-1.4.0.tar.gz:ee670161d8c5dff93ae84a3f34f15669 || :
 test -f file && test ! -f libssh2-1.3.0.tar.gz && test ! -f libssh2-1.4.0.tar.gz
 
-wget-finder --checksum a48fefe93507668193135f6aa5f1ed77 -O killramdisk-1.0-2.i386.rpm http://mirrors.mit.edu/kernel/dist/superrescue/v1/RPMS/killramdisk-1.0-2.i386.rpm || :
-test ! -f killramdisk-1.0-2.i386.rpm
-wget-finder --checksum a48fefe93507668193135f6aa5f1ed77 --keep-wrong-file -O killramdisk-1.0-2.i386.rpm http://mirrors.mit.edu/kernel/dist/superrescue/v1/RPMS/killramdisk-1.0-2.i386.rpm || :
-test   -f killramdisk-1.0-2.i386.rpm && rm -rf killramdisk-1.0-2.i386.rpm
-wget-finder --checksum a48fefe93507668193135f6aa5f1ed7f -O killramdisk-1.0-2.i386.rpm http://mirrors.mit.edu/kernel/dist/superrescue/v1/RPMS/killramdisk-1.0-2.i386.rpm
-test   -f   killramdisk-1.0-2.i386.rpm
+#every download has a time limit, with a checksum or without one, and a limit given by hand comes after it and wins
+mkdir fake
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${*}" >> "${0%/*}/words"' 'exit 4' > fake/wget
+chmod +x fake/wget
+PATH="${PWD}/fake:${PATH}" wget-finder --checksum a48fefe93507668193135f6aa5f1ed7f -O out http://host.invalid/f; test X"${?}" = X"4"
+PATH="${PWD}/fake:${PATH}" wget-finder -O out http://host.invalid/f; test X"${?}" = X"4"
+PATH="${PWD}/fake:${PATH}" wget-finder -T99 http://host.invalid/f; test X"${?}" = X"4"
+test X"$(grep -c -e '^-t 3 -T 10 ' fake/words)" = X"3"
+grep -q -e '^-t 3 -T 10 -T99 ' fake/words
+#the checksum of a download is checked against a server of our own: it is wget-finder that is asked here, not a mirror
+mkdir www; printf "o@o\n" > www/o.rpm; sum="$(openssl dgst -md5 www/o.rpm | awk '{print $2}')"
+python3 -u -m http.server 0 --bind 127.0.0.1 --directory www > served 2>&1 & server="${!}"
+trap 'kill "${server}" 2>/dev/null' EXIT
+port=""; i="0"; until [ -n "${port}" ] || [ "${i}" -ge "50" ]; do port="$(sed -n -e 's/.* port \([0-9][0-9]*\).*/\1/p' served | sed -e 1q)"; i="$((i + 1))"; sleep 0.2; done; test -n "${port}"
+wget-finder --checksum a48fefe93507668193135f6aa5f1ed77 -O o.rpm "http://127.0.0.1:${port}/o.rpm" || :
+test ! -f o.rpm
+wget-finder --checksum a48fefe93507668193135f6aa5f1ed77 --keep-wrong-file -O o.rpm "http://127.0.0.1:${port}/o.rpm" || :
+test   -f o.rpm && rm -rf o.rpm
+wget-finder --checksum "${sum}" -O o.rpm "http://127.0.0.1:${port}/o.rpm"
+test   -f   o.rpm && cmp -s www/o.rpm o.rpm
 @end
 
 @begin{whats}

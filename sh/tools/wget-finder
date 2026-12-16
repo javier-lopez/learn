@@ -7,7 +7,7 @@
 
 #TODO 27-02-2015 08:23 >> try to match CHECKSUMS without downloading files (Content-MD5, md5sum.txt, etc)
 
-VERSION="2026.09.12-23:15"
+VERSION="2026.12.16-12:30"
 
 #Search engines come and go. google and ftplike were here until 2026: google
 #serves results to javascript now and answers a plain client with a page that
@@ -29,6 +29,9 @@ CHECKSUMS="md5 sha1 sha256 sha512"
 WGET_FINDER_UA="${WGET_FINDER_UA:-Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0}"
 #an engine that has stopped answering should cost seconds, not minutes
 WGET_FINDER_TIMEOUT="${WGET_FINDER_TIMEOUT:-10}"
+#nor a download: wget alone waits 15 minutes on a silent host, 20 times over.
+#These go before the user's own options, so a -T or a -t given by hand wins
+LIMITS="-t 3 -T ${WGET_FINDER_TIMEOUT}"
 
 _engine_names() { #built in, then whatever the environment added
     printf "%s\\n" ${SEARCH_ENGINES}
@@ -490,7 +493,7 @@ done
 if [ -z "${archives}" ]; then
     if [ -n "${output}" ]; then
         if [ -n "${user_checksum}" ]; then
-            wget -O "${output}" ${extra_args} || exit "${?}"
+            wget ${LIMITS} -O "${output}" ${extra_args} || exit "${?}"
             output_checksum="$(_checksum "$(_checksum_type "${user_checksum}")" "${output}")"
             if test X"${output_checksum}" != X"${user_checksum}"; then
                 printf "%s\\n" "'${output}' => '${output_checksum}' doesn't match '${user_checksum}' checksum"
@@ -498,10 +501,10 @@ if [ -z "${archives}" ]; then
             fi
             exit
         else
-            exec wget -O "${output}" ${extra_args}
+            exec wget ${LIMITS} -O "${output}" ${extra_args}
         fi
     else
-        exec wget ${extra_args}
+        exec wget ${LIMITS} ${extra_args}
     fi
 fi
 
