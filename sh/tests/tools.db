@@ -347,6 +347,7 @@ test X"$(cat cuicui)" = X"o@o/" && test X"$(cat cuakcuak)" = X"\oVo" && test X"$
 @end
 
 @begin{fu-search}
+#@network
 fu-search; test X"${?}"                                 = X"1"
 fu-search -h; test X"${?}"                              = X"0"
 printf "%s" '-h' | fu-search; test X"${?}"              = X"0"
@@ -370,6 +371,14 @@ test X"$(printf "%s" '--help' | fu-search  | head -1)"  = X"Usage: fu-search [op
 test X"$(fu-search -cui | head -1)"                     = X""
 test X"$(fu-search -cui 2>&1|head -1)"                  = X"fu-search: unrecognized option '-cui'"
 test X"$(printf "%s" '-cui' | fu-search  2>&1|head -1)" = X"fu-search: unrecognized option '-cui'"
+#every request has a time limit, the searches and the update, so a site that stopped answering costs seconds
+mkdir fake
+printf '%s\n' '#!/bin/sh' 'printf "%s %s\n" "${0##*/}" "${*}" >> "${0%/*}/words"' 'exit 4' > fake/curl
+chmod +x fake/curl && cp fake/curl fake/wget
+PATH="${PWD}/fake:${PATH}" fu-search grep; PATH="${PWD}/fake:${PATH}" fu-search -c grep; :
+PATH="${PWD}/fake:${PATH}" fu-search -U >/dev/null 2>&1; test X"${?}" = X"1"
+test X"$(grep -c -e '^curl --connect-timeout 10 --max-time [36]0 ' fake/words)" = X"3"
+test X"$(grep -c -e '^wget -q -T 10 ' fake/words)" = X"1"
 @end
 
 @begin{fuck}
@@ -641,6 +650,12 @@ test X"$(share-backup -P 2>&1|head -1)"    = X"Option '-P' requires a parameter"
 test X"$(share-backup -c 2>&1|head -1)"    = X"Option '-c' requires a parameter"
 test X"$(share-backup stop)"               = X""
 test X"$(share-backup stop 2>&1)"          = X"No instance found"
+#with no simple-httpd around it is downloaded, and each of the four tries has a time limit
+mkdir fake
+printf '%s\n' '#!/bin/sh' 'printf "%s %s\n" "${0##*/}" "${*}" >> "${0%/*}/words"' 'exit 4' > fake/curl
+chmod +x fake/curl && cp fake/curl fake/wget
+PATH="${PWD}/fake:../../tools:/bin:/usr/bin" share-backup fake >/dev/null 2>&1; test X"${?}" = X"1"
+test X"$(grep -c -e '^wget -q -t 3 -T 10 ' -e '^curl --connect-timeout 10 --max-time 60 ' fake/words)" = X"4"
 mkdir foo && printf "%s" "o@o" > foo/cui
 share-backup -u cui -p 6230 -P cui foo; test X"${?}" = X"0"
 sleep 1
@@ -766,6 +781,7 @@ test X"$(cat foo/bar/rar/XaMTWGfu89iQpJk6)" = X"3"
 @end
 
 @begin{tunnel}
+#@network
 #the keys, the record and what is up are kept under the sandbox, and not under the home of whoever runs this
 XDG_CACHE_HOME="${PWD}/cache"; export XDG_CACHE_HOME
 tunnel; test X"${?}"                                            = X"1"
@@ -932,6 +948,7 @@ test -n "$(grep -l "^Forwarding https://" raced.* 2>/dev/null)"
 @end
 
 @begin{uimg}
+#@network
 uimg; test X"${?}"                                 = X"1"
 uimg -h ; test X"${?}"                             = X"0"
 printf "%s" '-h' | uimg; test X"${?}"              = X"0"
@@ -970,6 +987,13 @@ printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${*}" >> "${0%/*}/words"' 'case "${*}"
 chmod +x fake2/curl
 test X"$(PATH="${PWD}/fake2:${PATH}" uimg wb.png 2>/dev/null)" = X"https://iili.io/fake.png"
 test X"$(grep -c . fake2/words)"                   = X"2"
+#a host that answers 200 with anything but a link is left behind as well, and when every one does it is a failure that says whom it asked
+mkdir fake3
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${*}" >> "${0%/*}/words"' 'case "${*}" in *http_code*) printf "200" ;; *) printf "%s\n" "<p>down for maintenance</p>" ;; esac' > fake3/curl
+chmod +x fake3/curl
+PATH="${PWD}/fake3:${PATH}" uimg wb.png > said 2>said.err; test X"${?}" = X"1"
+test ! -s said && test X"$(tail -1 said.err)" = X"'wb.png': no site took it ($(uimg -l | tr '\n' ' ' | sed -e 's/ $//'))"
+test X"$(grep -c . fake3/words)"                   = X"5"
 #one link a picture
 test X"$(PATH="${PWD}/fake2:${PATH}" uimg wb.png wb.png 2>/dev/null | wc -l)" = X"2"
 #on the network every site is asked at once, and the first to hand the same picture back passes: one host that works is all
@@ -1055,6 +1079,7 @@ bash -c '. ../../tools/wcd --nonsense >/dev/null 2>&1'; test X"${?}" = X"1"
 @end
 
 @begin{wget-finder}
+#@network
 wget-finder; test X"${?}"                     = X"1"
 wget-finder  -h; test X"${?}"                 = X"0"
 printf "%s" '-h' | wget-finder; test X"${?}"  = X"0"
@@ -1080,6 +1105,8 @@ wget-finder --list-search-engine | grep -qx "zz"; test X"${?}" = X"1"
 WGET_FINDER_ENGINES='zz=http://127.0.0.1:9/?q=%s' wget-finder --search-engine zz --list-links libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709; test X"${?}" = X"1"
 wget-finder --search-engine zz --list-links libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709 2>&1 | grep -q "not a recognized search engine"
 wget-finder --list-search-engine | grep -qx "brave"
+wget-finder --list-search-engine | grep -qx "duckduckgo"
+wget-finder --list-search-engine | grep -qx "freebsd"
 wget-finder --list-search-engine | grep -qx "mmnt"
 
 #%s becomes the file being looked for. Asserted against a wget of our own that
@@ -1091,46 +1118,71 @@ grep -q "q=zlib-1.3.tar.gz" asked.txt
 grep -q "q=%s" asked.txt; test X"${?}" = X"1"
 rm -f wget asked.txt
 
-#and the live half, which depends on companies this repository does not own.
-#A search engine that stops answering is not a defect in wget-finder, so these
-#report rather than fail: the assertion is that SOME engine still finds links,
-#and each one is still exercised so a crash in an extractor is caught
-#one line per statement: the runner appends '|| exit 1' to every line it reads,
-#which turns any multi-line shell construct into a syntax error
-for e in $(wget-finder --list-search-engine); do n="$(wget-finder --search-engine "${e}" --list-links zlib-1.3.tar.gz:00000000000000000000000000000000 2>/dev/null | wc -l)"; printf "%s: %s links\\n" "${e}" "${n}" >&2; [ "${n}" -gt "0" ] && alive="${alive} ${e}"; done; :
-[ -n "${alive}" ] || printf "%s\\n" "warning: no search engine returned links" >&2; :
+#every engine is asked in turn, and what one does wrong leaves its turn to the next. A server of our own plays them: one
+#is silent, one answers 429, one a page with nothing in it, one links that are all bad - silent, refused, missing and with
+#somebody else's file - and one the file. The built in ones are kept off the network, and refuse
+mkdir turns && mkdir turns/tmp turns/bin && cd turns
+printf '%s\n' '#!/bin/sh' 'case "${*}" in' '    *brave.com*|*duckduckgo.com*|*freebsd.org*|*mmnt.ru*) exit 4 ;;' 'esac' 'PATH="/bin:/usr/bin"; exec wget "${@}"' > bin/wget
+chmod +x bin/wget
+printf '%s\n' 'import http.server, time' 'class H(http.server.BaseHTTPRequestHandler):' '    def do_GET(self):' '        p = self.path; me = "http://localhost:%d" % self.server.server_port' '        with open("asked", "a") as f: f.write(p + "\n")' '        if "silent" in p: time.sleep(60)' '        links = []' '        if p.startswith("/badlinks?"): links = [me + "/silent/x", "http://localhost:9/x", me + "/missing/x", me + "/wrong/x"]' '        if p.startswith("/dead?"): links = [me + "/silent%d/x" % n for n in range(6)]' '        if p.startswith("/good?"): links = [me + "/files/x"]' '        body = "<p>nothing here</p>" + "".join("<a href=\"%s\">x</a>\n" % l for l in links)' '        if p.startswith("/files/"): body = "o@o " + p.split("/")[-1] + "\n"' '        self.send_response(429 if p.startswith("/busy") else 404 if p.startswith("/missing") else 200); self.end_headers(); self.wfile.write(body.encode())' 's = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); print(s.server_port, flush=True); s.serve_forever()' > server.py
+python3 server.py > port 2>server.log & turns="${!}"
+trap 'kill "${turns}" 2>/dev/null' EXIT
+i="0"; until [ -s port ] || [ "${i}" -ge "50" ]; do i="$((i + 1))"; sleep 0.2; done; test -s port
+here="http://127.0.0.1:$(cat port)"; bad="silent=${here}/silent?q=%s refused=http://127.0.0.1:9/?q=%s busy=${here}/busy?q=%s empty=${here}/empty?q=%s badlinks=${here}/badlinks?q=%s"
+turn() { WGET_FINDER_TIMEOUT="1" TMPDIR="${PWD}/tmp" PATH="${PWD}/bin:../${PATH}" wget-finder "${@}"; }
+one="$(printf 'o@o one.tar.gz\n' | openssl dgst -md5 | awk '{print $NF}')"; two="$(printf 'o@o two.tar.gz\n' | openssl dgst -md5 | awk '{print $NF}')"
+#whichever of the bad ones goes first, the file comes from the one that has it
+for e in silent refused busy empty badlinks; do turn --clean-cache >/dev/null; rm -f one.tar.gz; WGET_FINDER_ENGINES="${bad} good=${here}/good?q=%s" turn --search-engine "${e}" "one.tar.gz:${one}" >/dev/null 2>&1 && test X"$(cat one.tar.gz)" = X"o@o one.tar.gz" || { printf "%s\n" "${e} was not left behind"; exit 1; }; done
+#and when all of them are bad it is a failure that says whom it asked
+turn --clean-cache >/dev/null; rm -f one.tar.gz asked; WGET_FINDER_ENGINES="${bad}" turn "one.tar.gz:${one}" > said 2>&1; test X"${?}" = X"1"
+test ! -f one.tar.gz
+test X"$(tail -1 said)" = X"'one.tar.gz': no engine found it (brave duckduckgo freebsd mmnt silent refused busy empty badlinks)"
+for e in '/silent?' '/busy?' '/empty?' '/badlinks?' /silent/one /missing/one /wrong/one; do grep -q -F -e "${e}" asked || { printf "%s\n" "${e} was not asked"; exit 1; }; done
+#an engine whose links are all dead has seconds to show one that is not: of these six only the first is waited for
+rm -f asked; WGET_FINDER_PATIENCE="1" WGET_FINDER_ENGINES="dead=${here}/dead?q=%s" turn "one.tar.gz:${one}" >/dev/null 2>&1; test X"${?}" = X"1"
+test X"$(grep -c '^/silent' asked)" = X"1"
+#two archives are two files, or one when -O names it
+WGET_FINDER_ENGINES="good=${here}/good?q=%s" turn --search-engine good "one.tar.gz:${one}" "two.tar.gz:${two}"
+test X"$(cat one.tar.gz two.tar.gz)" = X"$(printf 'o@o one.tar.gz\no@o two.tar.gz')"
+rm -f one.tar.gz two.tar.gz; WGET_FINDER_ENGINES="good=${here}/good?q=%s" turn --search-engine good -O file "one.tar.gz:${one}" "two.tar.gz:${two}"
+test X"$(cat file)" = X"$(printf 'o@o one.tar.gz\no@o two.tar.gz')" && test ! -f one.tar.gz && test ! -f two.tar.gz
+kill "${turns}"; cd ..
+#every download has a time limit, with a checksum or without one, and a limit given by hand comes after it and wins
+mkdir fake
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${*}" >> "${0%/*}/words"' 'exit 4' > fake/wget
+chmod +x fake/wget
+PATH="${PWD}/fake:${PATH}" wget-finder --checksum a48fefe93507668193135f6aa5f1ed7f -O out http://host.invalid/f; test X"${?}" = X"4"
+PATH="${PWD}/fake:${PATH}" wget-finder -O out http://host.invalid/f; test X"${?}" = X"4"
+PATH="${PWD}/fake:${PATH}" wget-finder -T99 http://host.invalid/f; test X"${?}" = X"4"
+test X"$(grep -c -e '^-t 3 -T 10 ' fake/words)" = X"3"
+grep -q -e '^-t 3 -T 10 -T99 ' fake/words
+#the checksum of a download is checked against a server of our own: it is wget-finder that is asked here, not a mirror
+mkdir www; printf "o@o\n" > www/o.rpm; sum="$(openssl dgst -md5 www/o.rpm | awk '{print $2}')"
+python3 -u -m http.server 0 --bind 127.0.0.1 --directory www > served 2>&1 & server="${!}"
+trap 'kill "${server}" 2>/dev/null' EXIT
+port=""; i="0"; until [ -n "${port}" ] || [ "${i}" -ge "50" ]; do port="$(sed -n -e 's/.* port \([0-9][0-9]*\).*/\1/p' served | sed -e 1q)"; i="$((i + 1))"; sleep 0.2; done; test -n "${port}"
+wget-finder --checksum a48fefe93507668193135f6aa5f1ed77 -O o.rpm "http://127.0.0.1:${port}/o.rpm" || :
+test ! -f o.rpm
+wget-finder --checksum a48fefe93507668193135f6aa5f1ed77 --keep-wrong-file -O o.rpm "http://127.0.0.1:${port}/o.rpm" || :
+test   -f o.rpm && rm -rf o.rpm
+wget-finder --checksum "${sum}" -O o.rpm "http://127.0.0.1:${port}/o.rpm"
+test   -f   o.rpm && cmp -s www/o.rpm o.rpm
+#and the live half. There always has to be one engine that answers: none of them is a defect here when it stops, and this is
+#red when all of them have, so that they get looked at. The cache is this run's own and empty, or it would answer for them.
+#What each knows is asked at once and reported: an engine is asked twice in a run, and one that counts requests notices
+TMPDIR="${PWD}/cache"; export TMPDIR; mkdir "${TMPDIR}"; WGET_FINDER_TIMEOUT="5"; export WGET_FINDER_TIMEOUT
+pids=""; for e in $(wget-finder --list-search-engine); do timeout 10 wget-finder --search-engine "${e}" --list-links libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709 > "links.${e}" 2>/dev/null & pids="${pids} ${!}"; done; wait ${pids}; :
+for e in $(wget-finder --list-search-engine); do printf "%s: %s links\n" "${e}" "$(grep -c . "links.${e}")" >&2; done
+wget-finder libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709
+test X"$(openssl dgst -md5 libssh2-1.3.0.tar.gz | awk '{print $2}')" = X"6425331899ccf1015f1ed79448cb4709"
+#found once it is in the cache, where every kind of checksum finds it again
+for c in d342e06abe38a29b1bbb9c58d50dd093eab0bee9 9de377854202f033bfb57ce4f95194a2b1283d45fb243b5e7dca30e058f40f9c e2f5f8175ff5b950766328d106c6c420e08ec04f325d862ddfb03fc4535e1ce16b8d76390aad322659d9abe60f054ca9bc12b52f96dbf10e4f992832ac8554a7; do rm -f libssh2-1.3.0.tar.gz; wget-finder "libssh2-1.3.0.tar.gz:${c}" && test -s libssh2-1.3.0.tar.gz || exit 1; done
+wget-finder --search-engine brave -O libssh.tar.gz libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709
+test X"$(openssl dgst -md5 libssh.tar.gz | awk '{print $2}')" = X"6425331899ccf1015f1ed79448cb4709"
+rm -rf *.tar.gz; unset WGET_FINDER_TIMEOUT
 
 test X"$(wget-finder libssh2-1.3.0.tar.gz:cui  | head -1)" = X""
 test X"$(wget-finder libssh2-1.3.0.tar.gz:cui 2>&1 | head -1)" = X"Warning: 'libssh2-1.3.0.tar.gz:cui' is an invalid FILE:CHECKSUM pair, skipping..."
-wget-finder libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709; test -f "libssh2-1.3.0.tar.gz" || :
-test X"$(openssl dgst -md5 libssh2-1.3.0.tar.gz | awk '{print $2}')" = X"6425331899ccf1015f1ed79448cb4709" || :
-rm -rf libssh2-1.3.0.tar.gz
-wget-finder libssh2-1.3.0.tar.gz:d342e06abe38a29b1bbb9c58d50dd093eab0bee9 && test -f "libssh2-1.3.0.tar.gz" || :
-test X"$(openssl dgst -md5 libssh2-1.3.0.tar.gz | awk '{print $2}')" = X"6425331899ccf1015f1ed79448cb4709" || :
-rm -rf libssh2-1.3.0.tar.gz
-wget-finder libssh2-1.3.0.tar.gz:9de377854202f033bfb57ce4f95194a2b1283d45fb243b5e7dca30e058f40f9c && test -f "libssh2-1.3.0.tar.gz" || :
-test X"$(openssl dgst -md5 libssh2-1.3.0.tar.gz | awk '{print $2}')" = X"6425331899ccf1015f1ed79448cb4709" || :
-rm -rf libssh2-1.3.0.tar.gz
-wget-finder libssh2-1.3.0.tar.gz:e2f5f8175ff5b950766328d106c6c420e08ec04f325d862ddfb03fc4535e1ce16b8d76390aad322659d9abe60f054ca9bc12b52f96dbf10e4f992832ac8554a7 && test -f "libssh2-1.3.0.tar.gz" || :
-test X"$(openssl dgst -md5 libssh2-1.3.0.tar.gz | awk '{print $2}')" = X"6425331899ccf1015f1ed79448cb4709" || :
-wget-finder --search-engine brave -O libssh.tar.gz libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709; test -f libssh.tar.gz || :
-test X"$(openssl dgst -md5 libssh.tar.gz | awk '{print $2}')" = X"6425331899ccf1015f1ed79448cb4709" || :
-rm -rf *.tar.gz
-#two archives, and finding either of them is what proves the search works: each
-#is tried on every engine before it counts as missing, and whether a given one is
-#indexed anywhere this week is up to the engines
-wget-finder libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709 libssh2-1.4.0.tar.gz:ee670161d8c5dff93ae84a3f34f15669 || :
-test -f libssh2-1.3.0.tar.gz || test -f libssh2-1.4.0.tar.gz
-rm -rf *.tar.gz
-wget-finder -O file libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709 libssh2-1.4.0.tar.gz:ee670161d8c5dff93ae84a3f34f15669 || :
-test -f file && test ! -f libssh2-1.3.0.tar.gz && test ! -f libssh2-1.4.0.tar.gz
-
-wget-finder --checksum a48fefe93507668193135f6aa5f1ed77 -O killramdisk-1.0-2.i386.rpm http://mirrors.mit.edu/kernel/dist/superrescue/v1/RPMS/killramdisk-1.0-2.i386.rpm || :
-test ! -f killramdisk-1.0-2.i386.rpm
-wget-finder --checksum a48fefe93507668193135f6aa5f1ed77 --keep-wrong-file -O killramdisk-1.0-2.i386.rpm http://mirrors.mit.edu/kernel/dist/superrescue/v1/RPMS/killramdisk-1.0-2.i386.rpm || :
-test   -f killramdisk-1.0-2.i386.rpm && rm -rf killramdisk-1.0-2.i386.rpm
-wget-finder --checksum a48fefe93507668193135f6aa5f1ed7f -O killramdisk-1.0-2.i386.rpm http://mirrors.mit.edu/kernel/dist/superrescue/v1/RPMS/killramdisk-1.0-2.i386.rpm
-test   -f   killramdisk-1.0-2.i386.rpm
 @end
 
 @begin{whats}
