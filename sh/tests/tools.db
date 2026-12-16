@@ -982,6 +982,13 @@ printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${*}" >> "${0%/*}/words"' 'case "${*}"
 chmod +x fake2/curl
 test X"$(PATH="${PWD}/fake2:${PATH}" uimg wb.png 2>/dev/null)" = X"https://iili.io/fake.png"
 test X"$(grep -c . fake2/words)"                   = X"2"
+#a host that answers 200 with anything but a link is left behind as well, and when every one does it is a failure that says whom it asked
+mkdir fake3
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${*}" >> "${0%/*}/words"' 'case "${*}" in *http_code*) printf "200" ;; *) printf "%s\n" "<p>down for maintenance</p>" ;; esac' > fake3/curl
+chmod +x fake3/curl
+PATH="${PWD}/fake3:${PATH}" uimg wb.png > said 2>said.err; test X"${?}" = X"1"
+test ! -s said && test X"$(tail -1 said.err)" = X"'wb.png': no site took it ($(uimg -l | tr '\n' ' ' | sed -e 's/ $//'))"
+test X"$(grep -c . fake3/words)"                   = X"5"
 #one link a picture
 test X"$(PATH="${PWD}/fake2:${PATH}" uimg wb.png wb.png 2>/dev/null | wc -l)" = X"2"
 #on the network every site is asked at once, and the first to hand the same picture back passes: one host that works is all

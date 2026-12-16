@@ -5,7 +5,7 @@
 #example: uimg img.png
 #https://x0.at/8Ikk.png
 
-VERSION="2026.12.16-12:45"
+VERSION="2026.12.16-16:30"
 
 #tried in order, first one to answer wins. Order, not a shuffle: two hosts that
 #keep a file for different lengths of time are not mirrors of each other, and
@@ -254,9 +254,12 @@ _uimg() {
         #name is 128 random bits and not anything a clock could give away
         _ufilebin__bin="uimg-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
         _ufilebin__url="https://filebin.net/${_ufilebin__bin}/image.${1##*.}"
-        if curl ${LIMITS} -fsS --retry "2" --data-binary "@${1}" \
-            -H "Content-Type: application/octet-stream" \
-            "${_ufilebin__url}" >/dev/null 2>&1; then
+        #and since the link is ours, only a 201 says there is something in it:
+        #a maintenance page answers 200 and would pass for an upload
+        _ufilebin__code="$(curl ${LIMITS} -fsS --retry "2" --data-binary "@${1}" \
+            -H "Content-Type: application/octet-stream" -o /dev/null        \
+            -w '%{http_code}' "${_ufilebin__url}" 2>/dev/null)"
+        if [ X"${_ufilebin__code}" = X"201" ]; then
             printf "%s" "${_ufilebin__url}"
         else
             printf "%s\\n" "https://filebin.net api timeout" >&2
