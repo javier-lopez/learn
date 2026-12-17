@@ -6,7 +6,7 @@
 #-----BEGIN CERTIFICATE-----
 #...
 
-VERSION="2026.12.16-21:14"
+VERSION="2026.12.16-22:48"
 
 PROGNAME="$(expr "${0}" : '.*/\([^/]*\)')"
 
@@ -52,8 +52,16 @@ _ssl_get_cert() {
         printf "%s\\n" "${1}: no answer in 10 seconds" >&2
         return 1
     }
-    printf "%s\\n" "${_ssl_get_cert__answer}" | \
-        sed -n '/^-----BEGIN CERT/,/^-----END CERT/p'
+    #openssl answers even when there was nothing to answer with: an unknown
+    #host, a refused call or a port that does not speak tls end in its output
+    #all the same, and what tells them apart is that no certificate is in it
+    _ssl_get_cert__certs="$(printf "%s\\n" "${_ssl_get_cert__answer}" | \
+        sed -n '/^-----BEGIN CERT/,/^-----END CERT/p')"
+    [ -n "${_ssl_get_cert__certs}" ] || {
+        printf "%s\\n" "${1}:${2:-443}: no certificate, the host is unknown, refused the call or does not speak tls" >&2
+        return 1
+    }
+    printf "%s\\n" "${_ssl_get_cert__certs}"
 }
 
 _update() { #replace this file with the one in the repo, when that one is newer
