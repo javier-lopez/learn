@@ -571,6 +571,62 @@ test X"$(printf "%s" '--help' | mvs | head -1)"   = X"Usage: mvs [options] file 
 test X"$(mvs --cui | head -1)"                    = X""
 test X"$(mvs --cui 2>&1|head -1)"                 = X"mvs: unrecognized option '--cui'"
 test X"$(printf "%s" '--cui' | mvs 2>&1|head -1)" = X"mvs: unrecognized option '--cui'"
+#an editor of our own writes NAMES as the edited list, and a sandbox w is made anew for every case
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${NAMES}" > "${1}"' > editor
+printf '%s\n' '#!/bin/sh' 'printf "%s" "${NAMES}" > "${1}"' > editor.bare
+printf '%s\n' '#!/bin/sh' 'exit 1' > editor.quit
+chmod +x editor editor.bare editor.quit
+#the sandbox moves, so the tools are reached by a path that does not
+PATH="$(cd ../../tools && pwd):${PATH}"; top="${PWD}"; EDITOR="${top}/editor"; export EDITOR
+fresh() { cd "${top}" && rm -rf w && mkdir w && cd w; }
+#what an assignment before a function does to the shell after it is left to each shell, so env carries them
+names() { _names="${1}"; shift; env NAMES="${_names}" "${@}" > "${top}/said" 2> "${top}/said.err"; }
+now() { find . ! -name . | LC_ALL=C sort | tr '\n' ' '; }
+#a new line, made in one line: every line here ends in || exit 1
+nl="$(printf '\n.')"; nl="${nl%.}"
+#what is renamed is what was edited, line by line, and nothing is said on the way
+fresh; touch a b; names "x${nl}y" mvs a b; test X"${?}" = X"0" && test X"$(now)" = X"./x ./y " && test ! -s "${top}/said.err"
+test X"$(cat "${top}/said")" = X"renamed 'a' -> 'x'${nl}renamed 'b' -> 'y'"
+#a line left as it was is a file left alone, and the last line needs no new line after it
+fresh; touch a b; names "a${nl}z" EDITOR="${top}/editor.bare" mvs a b; test X"${?}" = X"0" && test X"$(now)" = X"./a ./z "
+#an editor that quits renames nothing
+fresh; touch a; names "x" EDITOR="${top}/editor.quit" mvs a; test X"${?}" = X"0" && test X"$(now)" = X"./a "
+#a file given twice, spelled the same or not, is renamed once and said so: it used to take the next file in its place
+fresh; touch a; names "b" mvs a a ./a; test X"${?}" = X"0" && test X"$(now)" = X"./b " && grep -q "'a' is there twice" "${top}/said.err"
+fresh; touch a; names "b${nl}c" mvs a a; test X"${?}" = X"1" && test X"$(now)" = X"./a " && grep -q -x 'Numbers of files mismatch.' "${top}/said.err"
+#a name is a line, spaces and backslashes in it too
+fresh; touch "my file" 'x\y'; names " my  file ${nl}a\b" mvs "my file" 'x\y'; test X"${?}" = X"0" && test -f " my  file " && test -f 'a\b' && test X"$(now)" = X"./ my  file  ./a\b "
+#two files swap their names, and three go round
+fresh; echo A > a; echo B > b; names "b${nl}a" mvs a b; test X"${?}" = X"0" && test X"$(cat a)$(cat b)" = X"BA"
+fresh; echo A > a; echo B > b; echo C > c; names "b${nl}c${nl}a" mvs a b c; test X"$(cat a)$(cat b)$(cat c)" = X"CAB"
+#a name that is taken is not overwritten, nor given a number: nothing is renamed and that is said
+fresh; echo A > a; echo C > c; names "c" mvs a; test X"${?}" = X"1" && test X"$(now)" = X"./a ./c " && test X"$(cat c)" = X"C"
+test X"$(cat "${top}/said.err")" = X"mvs: 'c' is there already, it would be overwritten, nothing was renamed" && test ! -s "${top}/said"
+fresh; touch a b; names "x${nl}x" mvs a b; test X"${?}" = X"1" && test X"$(now)" = X"./a ./b " && grep -q "'x' would be the name of 'a' and of 'b'" "${top}/said.err"
+fresh; touch a b; names "a${nl}a" mvs a b; test X"${?}" = X"1" && test X"$(now)" = X"./a ./b "
+fresh; touch a; names "" mvs a; test X"${?}" = X"1" && test X"$(now)" = X"./a " && grep -q "line 1 is empty" "${top}/said.err"
+#a file inside a directory renamed too goes in two goes: in one, the next file took its name
+fresh; mkdir d; touch d/f z; names "e${nl}d/g${nl}zz" mvs d d/f z; test X"${?}" = X"1" && test X"$(now)" = X"./d ./d/f ./z " && grep -q "'d/f' is inside 'd', which is renamed too" "${top}/said.err"
+fresh; mkdir d; touch d/f z; names "d/g${nl}zz" mvs d/f z; test X"${?}" = X"0" && test X"$(now)" = X"./d ./d/g ./zz "
+fresh; mkdir d; touch f; names "e${nl}d/f" mvs d f; test X"${?}" = X"1" && test X"$(now)" = X"./d ./f " && grep -q "'d/f' would be inside 'd', which is renamed too" "${top}/said.err"
+#a name ending in / is the directory to go into, a directory gets its name before anything goes inside, and what is missing is made
+fresh; mkdir d; touch f; names "d/" mvs f; test X"${?}" = X"0" && test X"$(now)" = X"./d ./d/f "
+fresh; mkdir d; names "e/" mvs d/; test X"${?}" = X"0" && test X"$(now)" = X"./e "
+fresh; mkdir d; touch f; names "e/f${nl}e" mvs f d; test X"${?}" = X"0" && test X"$(now)" = X"./e ./e/f "
+fresh; mkdir d; touch f d/f; names "e/f${nl}e" mvs f d; test X"${?}" = X"1" && test X"$(now)" = X"./d ./d/f ./f " && grep -q "'e/f' would land on what 'd' already has inside" "${top}/said.err"
+fresh; touch f; names "new/sub/f" mvs f; test X"${?}" = X"0" && test X"$(now)" = X"./new ./new/sub ./new/sub/f "
+fresh; echo A > a; names "a/b" mvs a; test X"${?}" = X"0" && test X"$(now)" = X"./a ./a/b " && test X"$(cat a/b)" = X"A"
+fresh; touch a b; names "a/b" mvs b; test X"${?}" = X"1" && test X"$(now)" = X"./a ./b " && grep -q "which is not a directory" "${top}/said.err"
+fresh; touch a b; names "a/x${nl}b/y" mvs a b; test X"${?}" = X"0" && test X"$(now)" = X"./a ./a/x ./b ./b/y "
+#and a directory left empty by a file taken out of it goes
+fresh; mkdir -p d/e; touch d/e/f; names "f" mvs d/e/f; test X"${?}" = X"0" && test X"$(now)" = X"./f "
+#a link is renamed and not what it points to, even one that points nowhere
+fresh; ln -s nowhere l; names "m" mvs l; test X"${?}" = X"0" && test -L m && test X"$(now)" = X"./m "
+#a ~/ starts in the home
+fresh; mkdir home; touch f; names "~/g" HOME="${PWD}/home" mvs f; test X"${?}" = X"0" && test X"$(now)" = X"./home ./home/g "
+#and when a rename fails half way, whichever, what was renamed goes back
+printf '%s\n' '#!/bin/sh' 'n="$(($(cat "${CALLS}") + 1))"; printf "%s\n" "${n}" > "${CALLS}"' '[ "${n}" -eq "${FAIL_AT}" ] && exit 1' 'PATH="${REAL_PATH}"; exec mv "${@}"' > "${top}/mv" && chmod +x "${top}/mv"
+for at in 1 2 3 4 5 6; do fresh; echo A > a; echo B > b; echo C > c; printf 0 > ../calls; names "b${nl}c${nl}a" CALLS="${top}/calls" FAIL_AT="${at}" REAL_PATH="${PATH}" PATH="${top}:${PATH}" mvs a b c; test X"${?}" = X"1" && test X"$(now)" = X"./a ./b ./c " && test X"$(cat a)$(cat b)$(cat c)" = X"ABC" || { printf "%s\n" "${at}: $(now) $(cat "${top}/said.err")"; exit 1; }; done
 @end
 
 @begin{pianocat}
