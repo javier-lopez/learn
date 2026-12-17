@@ -386,6 +386,10 @@ PATH="${PWD}/fake:${PATH}" fu-search grep; PATH="${PWD}/fake:${PATH}" fu-search 
 PATH="${PWD}/fake:${PATH}" fu-search -U >/dev/null 2>&1; test X"${?}" = X"1"
 test X"$(grep -c -e '^curl --connect-timeout 10 --max-time [36]0 ' fake/words)" = X"3"
 test X"$(grep -c -e '^wget -q -t 3 -T 10 ' fake/words)" = X"1"
+#its only site is the one that has to answer, with commands: a site that does not is a failure that says so, with -c too
+test "$(fu-search grep | grep -c grep)" -gt "0" && test "$(fu-search -c grep | grep -c grep)" -gt "0"
+PATH="${PWD}/fake:${PATH}" fu-search grep > said 2>said.err; test X"${?}" = X"1" && test ! -s said && test X"$(cat said.err)" = X"fu-search: commandlinefu.com did not answer"
+PATH="${PWD}/fake:${PATH}" fu-search -c grep > said 2>said.err; test X"${?}" = X"1" && test ! -s said && test X"$(cat said.err)" = X"fu-search: commandlinefu.com did not answer"
 @end
 
 @begin{fuck}

@@ -7,7 +7,7 @@
 #another one liner
 #...
 
-VERSION="2026.12.16-19:18"
+VERSION="2026.12.16-23:01"
 
 PROGNAME="$(expr "${0}" : '.*/\([^/]*\)')"
 BLUE="$(printf "\\033[0;34m")"
@@ -191,11 +191,21 @@ _urlencode() {
 #path mean something other than themselves
 URL="https://www.commandlinefu.com/commands/matching/$(_urlencode "${PATTERN}")/$(_urlencode "$(printf "%s" "${PATTERN}" | base64)")/plaintext/sort-by-votes"
 
+#the answer is held before anything reads it: at the head of a pipe, a site
+#that does not answer was an empty list and the status of whatever read it
+ANSWER="$(curl --connect-timeout 10 --max-time 30 -fsSL "${URL}")" || {
+    printf "%s\\n" "${PROGNAME}: commandlinefu.com did not answer" >&2
+    exit 1
+}
+ANSWER="$(printf "%s\\n" "${ANSWER}" | grep -v "commandlinefu.com by David Winterbottom")"
+[ -n "${ANSWER}" ] || {
+    printf "%s\\n" "${PROGNAME}: no commands for '${PATTERN}'" >&2
+    exit 1
+}
+
 if [ -z "${CFLAG}" ]; then
-    curl --connect-timeout 10 --max-time 30 -fsSL "${URL}" |\
-    grep --invert-match "commandlinefu.com by David Winterbottom"
+    printf "%s\\n" "${ANSWER}"
 else
-    curl --connect-timeout 10 --max-time 30 -fsSL "${URL}" |\
-    grep --invert-match "commandlinefu.com by David Winterbottom" | sed -e " s:^#.*:${PURPLE}&${DEFAULT}:g" \
-    -e " s:[^#].*:${LIGHT_GREEN}&${DEFAULT}:g" -e "/#/!s/\<${PATTERN}\>/${YELLOW}&${LIGHT_GREEN}/g"
+    printf "%s\\n" "${ANSWER}" | sed -e " s:^#.*:${PURPLE}&${DEFAULT}:g" \
+    -e " s:[^#].*:${LIGHT_GREEN}&${DEFAULT}:g" -e "/#/!s/\\<${PATTERN}\\>/${YELLOW}&${LIGHT_GREEN}/g"
 fi
