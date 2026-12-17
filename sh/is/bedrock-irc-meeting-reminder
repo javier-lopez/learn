@@ -77,6 +77,16 @@ _pretty_date_eta() {
     printf "\\n"
 }
 
+_date2seconds() { #$1 YYYY/MM/DD HH:MM, only good to be compared with another
+    #no two systems read a date the same way in date(1), posix has none
+    printf "%s\\n" "${1}" | awk -F'[/ :]' '
+        NF == 5 && $3 != "" {
+            y = $1; m = $2; if (m < 3) { y--; m += 12 }
+            days = 365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * (m - 3) + 2) / 5) + $3
+            printf "%.0f\n", (days - 719469) * 86400 + $4 * 3600 + $5 * 60
+        }'
+}
+
 progname="$(_basename "${0}")"
 dates="$(_last_sundays)"
 current_date="$(TZ=America/New_York date "+%Y/%m/%d %H:%M")"
@@ -84,8 +94,8 @@ current_date="$(TZ=America/New_York date "+%Y/%m/%d %H:%M")"
 OLDIFS="${IFS}"; IFS='
 '
 for date in ${dates}; do
-    date_in_secs="$(TZ=America/New_York date -d "${date}" +"%s")"
-    current_date_in_secs="$(TZ=America/New_York date -d "${current_date}" +"%s")"
+    date_in_secs="$(_date2seconds "${date}")"
+    current_date_in_secs="$(_date2seconds "${current_date}")"
     diff_in_secs="$(($date_in_secs - $current_date_in_secs))"
     subject="$(printf "%s" "${subject}" | sed "s,DATE_NEXT_MEETING,$date,")"
 
