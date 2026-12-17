@@ -5,7 +5,7 @@
 #example: ssl-check-expiry -d 15 google.com #check if domain ssl expires in less than 15 days
 # https://google.com is OK, ssl certificate expires in: 250 days
 
-VERSION="2026.12.16-22:42"
+VERSION="2026.12.16-22:48"
 
 PROGNAME="$(expr "${0}" : '.*/\([^/]*\)')"
 
@@ -96,7 +96,15 @@ _ssl_check_expiry() {
         _error_msg "${1}: no answer in 10 seconds"
         return 1
     }
-    expiration_date="$(printf "%s\\n" "${answer}" | \
+    #no certificate in what openssl said is an unknown host, a refused call or
+    #a port that does not speak tls, and that is what is said, not a date
+    certificate="$(printf "%s\\n" "${answer}" | \
+        sed -n '/^-----BEGIN CERT/,/^-----END CERT/p')"
+    [ -n "${certificate}" ] || {
+        _error_msg "${1}:443: no certificate, the host is unknown, refused the call or does not speak tls"
+        return 1
+    }
+    expiration_date="$(printf "%s\\n" "${certificate}" | \
         openssl x509 -noout -dates|grep notAfter|cut -d= -f2)"
     days_to_expire="$(_days_until "${expiration_date}")" || {
         _error_msg "${1}: cannot read the expiration date of its certificate: '${expiration_date}'"

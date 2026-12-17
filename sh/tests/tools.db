@@ -746,6 +746,10 @@ for p in "${mute}" "${full}"; do ask "${p}" a.tld; test X"${?}" = X"1" && test !
 ask "${mute}" -q a.tld; test X"${?}" = X"1"
 test ! -s said && test ! -s said.err && gone
 test X"$(sort -u naps)" = X"10" && test X"$(sort -u asked)" = X"a.tld:443"
+#a host that refuses the call gives no certificate, and that is said and is not a date that cannot be read
+closed="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+ask "${closed}" a.tld; test X"${?}" = X"1" && test ! -s said && test X"$(cat said.err)" = X"a.tld:443: no certificate, the host is unknown, refused the call or does not speak tls" && gone
+ask "${closed}" -q a.tld; test X"${?}" = X"1" && test ! -s said && test ! -s said.err && gone
 #the days left come out of arithmetic: date(1) is only asked what time it is, in the formats posix has, and a date that
 #is not one is an error and never a number
 mkdir clock
@@ -785,6 +789,9 @@ cmp -s said cert.pem && test ! -s said.err && gone
 NAP="0.5"; export NAP; rm -f naps
 for p in "${mute}" "${full}"; do ask "${p}" a.tld; test X"${?}" = X"1" && test ! -s said && test X"$(cat said.err)" = X"a.tld: no answer in 10 seconds" && gone || exit 1; done
 test X"$(sort -u naps)" = X"10" && test X"$(sort -u asked)" = X"a.tld:443"
+#and one that refuses the call gives no certificate, which is a failure that says so and not an empty answer
+closed="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+ask "${closed}" a.tld; test X"${?}" = X"1" && test ! -s said && test X"$(cat said.err)" = X"a.tld:443: no certificate, the host is unknown, refused the call or does not speak tls" && gone
 @end
 
 @begin{staticus}
