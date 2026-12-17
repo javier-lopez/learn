@@ -7,7 +7,7 @@
 
 #TODO 27-02-2015 08:23 >> try to match CHECKSUMS without downloading files (Content-MD5, md5sum.txt, etc)
 
-VERSION="2026.12.16-21:01"
+VERSION="2026.12.16-21:17"
 
 #Search engines come and go, so each is asked in turn and one that is silent,
 #refuses, errs or knows nothing leaves its turn to the next: a search fails when
@@ -70,6 +70,11 @@ _usage() {
     printf "%s\\n" "  -h, --help             show this and wget help message and exit"
     printf "%s\\n" "-----------------------------------------------------------------"
     exec wget "${@}"
+}
+
+_die() {
+    printf "%s\\n" "${*}" >&2
+    exit 1
 }
 
 _basename() {
@@ -498,7 +503,17 @@ for arg in "${@}"; do #parse options
         --list-search-engine) _engine_names; exit 0; ;;
         --list-checksum) printf "%s\\n" "${CHECKSUMS}" | tr ' ' '\n'; exit 0; ;;
         --list-links) only_links="1"; shift ;;
-        -O)  shift; output="${1}"; shift; global_output="1" ;;
+        -O)
+            if [ "${#}" -gt "1" ]; then
+                case "${2}" in
+                    '-') : ;; #special stdout character
+                     -*) _die "Option '${arg}' requires a parameter" ;;
+                esac
+                shift; output="${1}"; shift; global_output="1"
+            else
+                _die "Option '${arg}' requires a parameter"
+            fi
+            ;;
         -O*) output="${1#-O}"; shift; global_output="1"     ;;
         *)  [ "${arg}" != "${1}" ] && continue
             archive="$(printf "%s" "${1}" | awk '!/\/\// {if ($0 ~ ":" ) print }')"

@@ -5,7 +5,7 @@
 #example: $ x-launcher -w openbox-session firefox
 #open firefox inside openbox inside an ephemeral X server (xephyr by default)
 
-VERSION="2026.12.16-19:18"
+VERSION="2026.12.16-21:17"
 
 PROGNAME="$(expr "${0}" : '.*/\([^/]*\)')"
 XSERVER="Xephyr"
@@ -209,10 +209,17 @@ for arg in "${@}"; do #parse options
         -h|--help)  _usage; exit ;;
         -q|--quiet) qflag="true" && shift ;;
         '-x'|'--xserver') xserver_user_defined="true"
+            case "${2}" in
+                -*) _die "Option '${arg}' requires a parameter" ;;
+            esac
             shift; [ -n "${1}" ] && XSERVER="${1}" && shift ;;
         -x*) xserver_user_defined="true"; XSERVER="${1#-x}"; shift ;;
         --xserver*) xserver_user_defined="true"; XSERVER="${1#--xserver}"; shift ;;
-        '-w'|'--wm') shift; [ -n "${1}" ] && wm="${1}" && shift ;;
+        '-w'|'--wm')
+            case "${2}" in
+                -*) _die "Option '${arg}' requires a parameter" ;;
+            esac
+            shift; [ -n "${1}" ] && wm="${1}" && shift ;;
         -w*) wm="${1#-w}"; shift ;;
         --wm*) wm="${1#--wm}"; shift ;;
         --) shift; break ;;

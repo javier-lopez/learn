@@ -580,6 +580,8 @@ test X"$(pianocat -s 2>&1|head -1)"      = X"Option '-s' requires a parameter"
 test X"$(pianocat -d 2>&1|head -1)"      = X"Option '-d' requires a parameter"
 test X"$(pianocat -c 2>&1|head -1)"      = X"Option '-c' requires a parameter"
 test X"$(pianocat -f 2>&1|head -1)"      = X"Option '-f' requires a parameter"
+#an option is not the parameter of the one before it, or it would be taken off the arguments twice
+for o in -b --beat -s --sound -d --directory -c --collection -f --format; do test X"$(pianocat "${o}" -q 2>&1 | head -1)" = X"Option '${o}' requires a parameter" || exit 1; done
 @end
 
 @begin{ports}
@@ -1180,6 +1182,11 @@ test X"$(wget-finder 2>&1 | head -1)"         = X"Usage: wget-finder [OPTION]...
 test X"$(wget-finder -h | head -1)"           = X"Usage: wget-finder [OPTION]... FILE:CHECKSUM..."
 test X"$(printf "%s" '--help' | wget-finder | head -1)" = X"Usage: wget-finder [OPTION]... FILE:CHECKSUM..."
 test X"$(wget-finder --cui 2>&1|head -1)"     = X"wget: unrecognized option '--cui'"
+test X"$(wget-finder -O 2>&1|head -1)"        = X"Option '-O' requires a parameter"
+test X"$(wget-finder -O -q 2>&1|head -1)"     = X"Option '-O' requires a parameter"
+wget-finder -O 2>/dev/null; test X"${?}"      = X"1"
+test X"$(wget-finder --checksum 2>&1|head -1)" = X"Option '--checksum' requires a parameter"
+wget-finder --checksum 2>/dev/null; test X"${?}" = X"1"
 test X"$(wget-finder --search-engine cui | head -1)"    = X""
 test X"$(wget-finder --search-engine cui 2>&1|head -1)" = X"wget-finder: 'cui' is not a recognized search engine"
 wget-finder libssh2-1.3.0.tar.gz:cui; test X"${?}" = X"1"
@@ -1200,6 +1207,9 @@ printf "#!/bin/sh\\nprintf \"%%s\\\\n\" \"\${*}\" >> asked.txt\\n" > wget && chm
 PATH=".:${PATH}" WGET_FINDER_ENGINES='zz=http://engine.invalid/?q=%s' wget-finder --search-engine zz --list-links zlib-1.3.tar.gz:00000000000000000000000000000000 >/dev/null 2>&1; :
 grep -q "q=zlib-1.3.tar.gz" asked.txt
 grep -q "q=%s" asked.txt; test X"${?}" = X"1"
+#and -O - is still the standard output
+PATH=".:${PATH}" wget-finder -O - http://host.invalid/f
+tail -1 asked.txt | grep -q -x -e '-t 3 -T 10 -O -  *http://host.invalid/f'
 rm -f wget asked.txt
 
 #every engine is asked in turn, and what one does wrong leaves its turn to the next. A server of our own plays them: one
@@ -1283,6 +1293,17 @@ test X"$(whats -h | head -1)"                       = X"Usage: whats word ..."
 test X"$(printf "%s" '--help' | whats | head -1)"   = X"Usage: whats word ..."
 test X"$(whats --cui | head -1)"                    = X""
 test X"$(whats --cui 2>&1|head -1)"                 = X"whats: unrecognized option '--cui'"
+@end
+
+@begin{x-launcher}
+x-launcher; test X"${?}"                = X"1"
+x-launcher -h; test X"${?}"             = X"0"
+test X"$(x-launcher -h | head -1)"      = X"Usage: x-launcher [OPTION] CMD ..."
+#an option is not the parameter of the one before it, or it would be taken off the arguments twice
+for o in -x --xserver -w --wm; do test X"$(x-launcher "${o}" -q 2>&1 | head -1)" = X"Option '${o}' requires a parameter" || exit 1; done
+#and a parameter still is, with the dashes of its own further in
+test X"$(x-launcher -x 'no-such-server -ac' -q true 2>&1|head -1)" = X"Unable to find 'no-such-server'. Aborting."
+test X"$(x-launcher -x sh -w no-such-wm true 2>&1|head -1)" = X"Unable to find 'no-such-wm'. Aborting."
 @end
 
 @begin{code-freeze}
