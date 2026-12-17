@@ -681,6 +681,70 @@ share-backup stop; test X"${?}"             = X"0"
 test ! -s /tmp/share-backup.lock
 @end
 
+@begin{ssl-check-expiry}
+ssl-check-expiry; test X"${?}"                      = X"1"
+ssl-check-expiry -h; test X"${?}"                   = X"0"
+ssl-check-expiry --cui; test X"${?}"                = X"1"
+test X"$(ssl-check-expiry -h | head -1)"            = X"Usage: ssl-check-expiry [-d DAYS] domain.tld"
+test X"$(ssl-check-expiry --cui 2>&1 | head -1)"    = X"ssl-check-expiry: unrecognized option '--cui'"
+test X"$(ssl-check-expiry -d 2>&1 | head -1)"       = X"Option '-d' requires a parameter"
+test X"$(ssl-check-expiry -d x a.tld 2>&1|head -1)" = X"Invalid days parameters: 'x'"
+#three hosts of our own: one speaks tls, one takes the call and says nothing, and one never takes it, with its queue full.
+#An openssl of our own sends port 443 to the one in PORT and a sleep of our own makes ten seconds NAP, and both say who they were
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout key.pem -out cert.pem -days 30 -subj /CN=localhost 2>/dev/null
+printf '%s\n' 'import socket, ssl, time' 'def host(n):' '    s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(n); return s' 'tls, mute, full = host(5), host(5), host(0)' 'calls = [socket.socket() for n in range(4)]' 'for c in calls: c.setblocking(False); c.connect_ex(full.getsockname())' 'time.sleep(0.1)' 'print(*[h.getsockname()[1] for h in (tls, mute, full)], flush=True)' 'ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain("cert.pem", "key.pem")' 'while True:' '    try:' '        c = ctx.wrap_socket(tls.accept()[0], server_side=True); c.recv(1); c.close()' '    except OSError: pass' > hosts.py
+python3 hosts.py > ports 2>hosts.log & hosts="${!}"
+trap 'kill "${hosts}" 2>/dev/null' EXIT
+i="0"; until [ -s ports ] || [ "${i}" -ge "50" ]; do i="$((i + 1))"; sleep 0.1; done; test -s ports
+read tls mute full < ports
+mkdir fake
+printf '%s\n' '#!/bin/sh' 'PATH="/bin:/usr/bin"; [ X"${1}" = X"s_client" ] || exec openssl "${@}"' 'printf "%s\n" "${3}" >> asked; printf "%s\n" "${$}" >> pids; shift 3; exec openssl s_client -connect "127.0.0.1:${PORT}" "${@}"' > fake/openssl
+printf '%s\n' '#!/bin/sh' 'PATH="/bin:/usr/bin"; printf "%s\n" "${*}" >> naps; printf "%s\n" "${$}" >> pids; exec sleep "${NAP:-${1}}"' > fake/sleep
+chmod +x fake/openssl fake/sleep
+gone() { test -s pids || return 1; for p in $(cat pids); do ! kill -0 "${p}" 2>/dev/null || return 1; done; rm -f pids; }
+ask() { PORT="${1}"; shift; export PORT; PATH="${PWD}/fake:${PATH}" timeout 5 ssl-check-expiry "${@}" > said 2>said.err; }
+#a host that answers is not made to wait for the clock, and nothing is left running or said on the way
+ask "${tls}" a.tld; test X"${?}" = X"0"
+grep -q -x -e 'a.tld is OK, ssl certificate expires in: \(29\|30\) days' said && test ! -s said.err && gone
+ask "${tls}" -d 60 a.tld; test X"${?}" = X"1"
+grep -q -x -e 'a.tld WARNING, ssl certificate expires in: \(29\|30\) days' said.err && test ! -s said && gone
+#and a silent one, whichever way it is, is told apart from a certificate about to expire once ten seconds have gone
+NAP="0.5"; export NAP; rm -f naps
+for p in "${mute}" "${full}"; do ask "${p}" a.tld; test X"${?}" = X"1" && test ! -s said && test X"$(cat said.err)" = X"a.tld: no answer in 10 seconds" && gone || exit 1; done
+ask "${mute}" -q a.tld; test X"${?}" = X"1"
+test ! -s said && test ! -s said.err && gone
+test X"$(sort -u naps)" = X"10" && test X"$(sort -u asked)" = X"a.tld:443"
+@end
+
+@begin{ssl-get-cert}
+ssl-get-cert; test X"${?}"                      = X"1"
+ssl-get-cert -h; test X"${?}"                   = X"0"
+ssl-get-cert --cui; test X"${?}"                = X"1"
+test X"$(ssl-get-cert -h | head -1)"            = X"Usage: ssl-get-cert domain.tld"
+test X"$(ssl-get-cert --cui 2>&1 | head -1)"    = X"ssl-get-cert: unrecognized option '--cui'"
+#three hosts of our own: one speaks tls, one takes the call and says nothing, and one never takes it, with its queue full.
+#An openssl of our own sends port 443 to the one in PORT and a sleep of our own makes ten seconds NAP, and both say who they were
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout key.pem -out cert.pem -days 30 -subj /CN=localhost 2>/dev/null
+printf '%s\n' 'import socket, ssl, time' 'def host(n):' '    s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(n); return s' 'tls, mute, full = host(5), host(5), host(0)' 'calls = [socket.socket() for n in range(4)]' 'for c in calls: c.setblocking(False); c.connect_ex(full.getsockname())' 'time.sleep(0.1)' 'print(*[h.getsockname()[1] for h in (tls, mute, full)], flush=True)' 'ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain("cert.pem", "key.pem")' 'while True:' '    try:' '        c = ctx.wrap_socket(tls.accept()[0], server_side=True); c.recv(1); c.close()' '    except OSError: pass' > hosts.py
+python3 hosts.py > ports 2>hosts.log & hosts="${!}"
+trap 'kill "${hosts}" 2>/dev/null' EXIT
+i="0"; until [ -s ports ] || [ "${i}" -ge "50" ]; do i="$((i + 1))"; sleep 0.1; done; test -s ports
+read tls mute full < ports
+mkdir fake
+printf '%s\n' '#!/bin/sh' 'PATH="/bin:/usr/bin"; [ X"${1}" = X"s_client" ] || exec openssl "${@}"' 'printf "%s\n" "${3}" >> asked; printf "%s\n" "${$}" >> pids; shift 3; exec openssl s_client -connect "127.0.0.1:${PORT}" "${@}"' > fake/openssl
+printf '%s\n' '#!/bin/sh' 'PATH="/bin:/usr/bin"; printf "%s\n" "${*}" >> naps; printf "%s\n" "${$}" >> pids; exec sleep "${NAP:-${1}}"' > fake/sleep
+chmod +x fake/openssl fake/sleep
+gone() { test -s pids || return 1; for p in $(cat pids); do ! kill -0 "${p}" 2>/dev/null || return 1; done; rm -f pids; }
+ask() { PORT="${1}"; shift; export PORT; PATH="${PWD}/fake:${PATH}" timeout 5 ssl-get-cert "${@}" > said 2>said.err; }
+#a host that answers is not made to wait for the clock, and nothing is left running or said on the way
+ask "${tls}" a.tld; test X"${?}" = X"0"
+cmp -s said cert.pem && test ! -s said.err && gone
+#and a silent one, whichever way it is, is a failure that says so once ten seconds have gone
+NAP="0.5"; export NAP; rm -f naps
+for p in "${mute}" "${full}"; do ask "${p}" a.tld; test X"${?}" = X"1" && test ! -s said && test X"$(cat said.err)" = X"a.tld: no answer in 10 seconds" && gone || exit 1; done
+test X"$(sort -u naps)" = X"10" && test X"$(sort -u asked)" = X"a.tld:443"
+@end
+
 @begin{staticus}
 staticus -h; test X"${?}"                = X"0"
 staticus --help; test X"${?}"            = X"0"

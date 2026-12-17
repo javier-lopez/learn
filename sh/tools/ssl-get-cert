@@ -6,7 +6,7 @@
 #-----BEGIN CERTIFICATE-----
 #...
 
-VERSION="2026.12.16-19:18"
+VERSION="2026.12.16-21:14"
 
 PROGNAME="$(expr "${0}" : '.*/\([^/]*\)')"
 
@@ -22,8 +22,37 @@ _die() {
     _usage >&2; exit 1
 }
 
+_s_client() { #$1 host:port, anything else is another option for openssl
+    #openssl waits for a silent host for ever and macos has no timeout(1), so
+    #the clock is a sleep: openssl stops it as soon as it is done, and when it
+    #runs to its end it is openssl that gets stopped. Both are waited for, so
+    #nothing is left running
+    sleep 10 >/dev/null 2>&1 &
+    _s_client__clock="${!}"
+    (
+        openssl s_client -connect "${@}" </dev/null 2>/dev/null &
+        trap "kill ${!}; wait ${!}; exit" TERM
+        wait "${!}"
+        kill "${_s_client__clock}"
+    ) 2>/dev/null &
+    _s_client__call="${!}"
+    trap 'kill "${_s_client__clock}" "${_s_client__call}" 2>/dev/null; exit 130' HUP INT TERM
+
+    _s_client__status="0"
+    if wait "${_s_client__clock}" 2>/dev/null; then
+        kill "${_s_client__call}" 2>/dev/null
+        _s_client__status="1"
+    fi
+    wait "${_s_client__call}" 2>/dev/null
+    return "${_s_client__status}"
+}
+
 _ssl_get_cert() {
-    openssl s_client -connect "${1}:${2:-443}" -showcerts 2>/dev/null </dev/null | \
+    _ssl_get_cert__answer="$(_s_client "${1}:${2:-443}" -showcerts)" || {
+        printf "%s\\n" "${1}: no answer in 10 seconds" >&2
+        return 1
+    }
+    printf "%s\\n" "${_ssl_get_cert__answer}" | \
         sed -n '/^-----BEGIN CERT/,/^-----END CERT/p'
 }
 
