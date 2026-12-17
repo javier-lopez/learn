@@ -25,7 +25,7 @@
 #code/learn/sh/is/kernel-ck-ubuntu
 #...
 
-VERSION="2026.12.16-19:18"
+VERSION="2026.12.16-22:42"
 
 _basename() {
     [ -z "${1}" ] && return 1 || _basename__name="${1}"
@@ -279,17 +279,26 @@ _snapshot_expired() { #the snapshots (YYYY-MM-DD, one per line) past D,W,M
     #kept: the newest D; the newest of each of the newest W weeks; the newest
     #of each of the newest M months. A name that is not a date is never said
     _snapshot_expired__keep="${1}"
-    awk '/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/' | sort -r | while read -r _snapshot_expired__day; do
-        printf "%s %s %s\\n" "${_snapshot_expired__day}" \
-            "$(date -d "${_snapshot_expired__day}" +%G-%V 2>/dev/null)" \
-            "${_snapshot_expired__day%-*}"
-    done | awk -v keep="${_snapshot_expired__keep}" '
+    #
+    #the week is counted here and not asked of date(1): no two systems read a
+    #date the same way, and where it was not read every day was of one week
+    awk '/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/' | sort -r | awk -v keep="${_snapshot_expired__keep}" '
+        function days(y, m, d) { #since 0000-03-01, a year that starts in march ends in its leap day
+            if (m < 3) { y--; m += 12 }
+            return 365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * (m - 3) + 2) / 5) + d
+        }
         BEGIN { split(keep, k, ",") }
         {
+            split($1, date, "-"); year = date[1] + 0; month = date[2] + 0; day = date[3] + 0
+            if (month < 1 || month > 12 || day < 1) next
+            first = days(year, month, 1)
+            if (day > (month == 12 ? days(year + 1, 1, 1) : days(year, month + 1, 1)) - first) next
+            week = int((first + day) / 7); month = year "-" month
+
             kept = 0
-            if (NR <= k[1]) kept = 1
-            if (!($2 in weeks)  && nweeks  < k[2]) { weeks[$2];  nweeks++;  kept = 1 }
-            if (!($3 in months) && nmonths < k[3]) { months[$3]; nmonths++; kept = 1 }
+            if (++ndays <= k[1]) kept = 1
+            if (!(week in weeks)   && nweeks  < k[2]) { weeks[week];   nweeks++;  kept = 1 }
+            if (!(month in months) && nmonths < k[3]) { months[month]; nmonths++; kept = 1 }
             if (!kept) print $1
         }'
 }
