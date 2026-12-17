@@ -473,6 +473,24 @@ test X"$(cat cfstub/args)" = X"[--][nosuchcmdxyz][a b][c]"
 rm -f cfstub/args; fuck -c '2+2' >/dev/null 2>&1; test ! -e cfstub/args
 @end
 
+@begin{gh-release-downloader}
+gh-release-downloader; test X"${?}"                = X"1"
+gh-release-downloader -h; test X"${?}"             = X"0"
+test X"$(gh-release-downloader -h | head -1)"      = X"Usage: gh-release-downloader [OPTION]... USER/REPO ..."
+test X"$(gh-release-downloader --cui 2>&1|head -1)" = X"gh-release-downloader: unrecognized option '--cui'"
+#github played by a wget and a curl of our own: two releases, v2 the latest
+mkdir fake
+printf '%s\n' '#!/bin/sh' 'case "${*}" in' '    */releases/latest*) r="v2" ;;' '    */releases*) r="v1 v2" ;;' '    *) exit 0 ;;' 'esac' 'for v in ${r}; do printf "%s\n" "\"browser_download_url\": \"https://github.com/u/r/releases/download/${v}/r_${v}_linux_amd64.tar.gz\""; done' > fake/wget
+chmod +x fake/wget && cp fake/wget fake/curl
+#its cache goes to TMPDIR, here and not in the /tmp of whoever runs this
+mkdir tmp
+gh() { TMPDIR="${PWD}/tmp" PATH="${PWD}/fake:${PATH}" gh-release-downloader -n -a amd64 -O linux "${@}" > said 2>said.err; }
+gh u/r && test X"$(cat said)" = X"r_v2_linux_amd64.tar.gz"
+#a release is the one asked for, however the option is written
+for o in '-r v1' '-rv1' '--release v1' '--releasev1'; do gh ${o} u/r && test X"$(cat said)" = X"r_v1_linux_amd64.tar.gz" || { printf "%s\n" "${o}: $(cat said said.err)"; exit 1; }; done
+test -d tmp/gh-release-downloader/u/r/v1
+@end
+
 @begin{governator}
 governator; test X"${?}" = X"$(test -f /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor && printf "0" || printf "1")"
 governator -h; test X"${?}"                                     = X"0"
