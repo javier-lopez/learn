@@ -7,7 +7,7 @@
 
 #TODO 27-02-2015 08:23 >> try to match CHECKSUMS without downloading files (Content-MD5, md5sum.txt, etc)
 
-VERSION="2026.12.16-19:18"
+VERSION="2026.12.16-21:01"
 
 #Search engines come and go, so each is asked in turn and one that is silent,
 #refuses, errs or knows nothing leaves its turn to the next: a search fails when
@@ -24,7 +24,7 @@ VERSION="2026.12.16-19:18"
 #
 #That is the part meant to outlive the list above: when the last built-in
 #engine dies, a working one is a line in your rc file, not a new release
-SEARCH_ENGINES="brave duckduckgo freebsd mmnt"
+SEARCH_ENGINES="brave duckduckgo freebsd"
 CHECKSUMS="md5 sha1 sha256 sha512"
 
 #a user agent from this decade. "Mozilla/5.0" alone is a bot signature now
@@ -243,21 +243,10 @@ _get_links() {
             _links_filter "${_get_links_custom__host}"
     }
 
-
-
-
-    _get_links_mmnt() {
-        _get_links_mmnt__query="int/get?st=${1}&cn=&in=f"
-         _fetch "http://www.mmnt.ru/${_get_links_mmnt__query}" | \
-             awk 'match($0,/(http|https|ftp):\/\/.* target/) {print substr($0,RSTART,RLENGTH)}' | \
-             awk '{gsub(/" target/,""); print;}' | \
-             awk -F'/[^/]*$' '{print $1"/"}' | _shuf | _uniq
-    }
-
     case "${1}" in
-        brave|duckduckgo|freebsd|mmnt) _get_links_"${1}" "${2}"  ;;
+        brave|duckduckgo|freebsd) _get_links_"${1}" "${2}" ;;
         *) _engine_url "${1}" >/dev/null || return 1
-           _get_links_custom "${1}" "${2}" | _shuf | _uniq       ;;
+           _get_links_custom "${1}" "${2}" | _shuf | _uniq ;;
     esac
 }
 
