@@ -767,6 +767,11 @@ dlna -s 10.0.0.9 -v -l '64$2' && grep -q -F -e 'Folder/ - 64$2' said && grep -q 
 #a search takes the same options
 dlna -s 10.0.0.9 Film && test ! -s said.err && test X"$(cat said)" = X"http://10.0.0.9:8200/22.mp4" && grep -q 'dc:title contains "Film"' asked
 dlna -s 10.0.0.9 -p 8200 -v -f upnp:artist Film && test ! -s said.err && test X"$(cat said)" = X"http://10.0.0.9:8200/22.mp4 - Film" && grep -q 'upnp:artist contains "Film"' asked
+#the port goes with the server, as the help says, or on its own, and a field is heard joined to its option too
+for o in '-s 10.0.0.9:8201' '-s10.0.0.9:8201' '--server 10.0.0.9:8201' '-s http://10.0.0.9:8201' '-s 10.0.0.9 -p 8201' '-s 10.0.0.9 -p8201'; do dlna ${o} Film && test ! -s said.err && grep -q ' http://10.0.0.9:8201/ctl/ContentDir$' asked && dlna ${o} -l && test ! -s said.err && test X"$(head -1 said)" = X"http://10.0.0.9:8201" || { printf "%s\n" "${o}: $(cat said said.err)"; exit 1; }; done
+for o in '-fupnp:artist' '--fieldupnp:artist' '-f upnp:artist' '--field upnp:artist'; do dlna -s 10.0.0.9 ${o} Film && test ! -s said.err && grep -q 'upnp:artist contains "Film"' asked || { printf "%s\n" "${o}: $(cat said said.err)"; exit 1; }; done
+dlna -s 10.0.0.9:x Film; test X"${?}" = X"1" && test X"$(head -1 said.err)" = X"Invalid port: 'x'"
+dlna -s 10.0.0.300 Film; test X"${?}" = X"1" && test X"$(head -1 said.err)" = X"Invalid server IP: '10.0.0.300'"
 @end
 
 @begin{ssl-check-expiry}
