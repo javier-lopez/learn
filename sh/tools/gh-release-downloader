@@ -6,7 +6,7 @@
 #gh-release-downloader yudai/gotty
 #gotty_linux_amd64.tar.gz
 
-VERSION="2026.12.16-19:18"
+VERSION="2026.12.16-22:59"
 SRC_URL="https://raw.githubusercontent.com/javier-lopez/learn/master/sh/tools/"
 
 _usage() {
@@ -454,7 +454,7 @@ _gh_release_downloader() {
 }
 
 PROGNAME="$(_basename "${0}")"
-tmpdir="/tmp/${PROGNAME}"
+tmpdir="${TMPDIR:-/tmp}/${PROGNAME}"
 
 if [ ! -t 0 ]; then
     #there is input comming from pipe or file, add it to the end of $@
@@ -550,7 +550,7 @@ for arg in "${@}"; do #parse options
                     fi
                     ;;
                 -r*) release_pattern="${1#-r}"; shift ;;
-                --output*) release_pattern="${1#--release}"; shift ;;
+                --release*) release_pattern="${1#--release}"; shift ;;
             esac
             ;;
 
