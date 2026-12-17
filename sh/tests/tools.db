@@ -353,44 +353,8 @@ rm waa && printf "%s" "c.tar.gz" | extract waa.tar && test -f cuicui && test -f 
 test X"$(cat cuicui)" = X"o@o/" && test X"$(cat cuakcuak)" = X"\oVo" && test X"$(cat waa)" = X"oOo"
 @end
 
-@begin{fu-search}
-#@network
-fu-search; test X"${?}"                                 = X"1"
-fu-search -h; test X"${?}"                              = X"0"
-printf "%s" '-h' | fu-search; test X"${?}"              = X"0"
-fu-search -c; test X"${?}"                              = X"1"
-printf "%s" '-c' | fu-search; test X"${?}"              = X"1"
-fu-search -c grep; test X"${?}"                         = X"0"
-printf "%s" '-c grep' | fu-search; test X"${?}"         = X"0"
-fu-search -cui; test X"${?}"                            = X"1"
-printf "%s" '-cui' | fu-search; test X"${?}"            = X"1"
-fu-search --help; test X"${?}"                          = X"0"
-printf "%s" '--help' | fu-search; test X"${?}"          = X"0"
-test X"$(fu-search | head -1)"                          = X""
-test X"$(fu-search 2>&1 | head -1)"                     = X"Usage: fu-search [options] pattern ..."
-test X"$(fu-search -h   | head -1)"                     = X"Usage: fu-search [options] pattern ..."
-test X"$(printf "%s" '-h' | fu-search | head -1)"       = X"Usage: fu-search [options] pattern ..."
-test X"$(fu-search -c | head -1)"                       = X""
-test X"$(fu-search -c 2>&1|head -1)"                    = X"Usage: fu-search [options] pattern ..."
-test X"$(printf "%s" '-c' | fu-search 2>&1 | head -1)"  = X"Usage: fu-search [options] pattern ..."
-test X"$(fu-search --help | head -1)"                   = X"Usage: fu-search [options] pattern ..."
-test X"$(printf "%s" '--help' | fu-search  | head -1)"  = X"Usage: fu-search [options] pattern ..."
-test X"$(fu-search -cui | head -1)"                     = X""
-test X"$(fu-search -cui 2>&1|head -1)"                  = X"fu-search: unrecognized option '-cui'"
-test X"$(printf "%s" '-cui' | fu-search  2>&1|head -1)" = X"fu-search: unrecognized option '-cui'"
-#every request has a time limit, the searches and the update, so a site that stopped answering costs seconds
-mkdir fake
-printf '%s\n' '#!/bin/sh' 'printf "%s %s\n" "${0##*/}" "${*}" >> "${0%/*}/words"' 'exit 4' > fake/curl
-chmod +x fake/curl && cp fake/curl fake/wget
-PATH="${PWD}/fake:${PATH}" fu-search grep; PATH="${PWD}/fake:${PATH}" fu-search -c grep; :
-PATH="${PWD}/fake:${PATH}" fu-search -U >/dev/null 2>&1; test X"${?}" = X"1"
-test X"$(grep -c -e '^curl --connect-timeout 10 --max-time [36]0 ' fake/words)" = X"3"
-test X"$(grep -c -e '^wget -q -t 3 -T 10 ' fake/words)" = X"1"
-#its only site is the one that has to answer, with commands: a site that does not is a failure that says so, with -c too
-test "$(fu-search grep | grep -c grep)" -gt "0" && test "$(fu-search -c grep | grep -c grep)" -gt "0"
-PATH="${PWD}/fake:${PATH}" fu-search grep > said 2>said.err; test X"${?}" = X"1" && test ! -s said && test X"$(cat said.err)" = X"fu-search: commandlinefu.com did not answer"
-PATH="${PWD}/fake:${PATH}" fu-search -c grep > said 2>said.err; test X"${?}" = X"1" && test ! -s said && test X"$(cat said.err)" = X"fu-search: commandlinefu.com did not answer"
-@end
+#fu-search moved to sh/archived. Its only site, commandlinefu.com, stopped
+#answering in October 2026 and its name has no address since; nothing took over
 
 @begin{fuck}
 #review tests after rewriting fuck
