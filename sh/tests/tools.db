@@ -681,6 +681,29 @@ share-backup stop; test X"${?}"             = X"0"
 test ! -s /tmp/share-backup.lock
 @end
 
+@begin{simple-dlna-browser}
+simple-dlna-browser; test X"${?}"                = X"1"
+simple-dlna-browser -h; test X"${?}"             = X"0"
+simple-dlna-browser --cui; test X"${?}"          = X"1"
+test X"$(simple-dlna-browser -h | head -1)"      = X"Usage: simple-dlna-browser [options] [pattern]"
+test X"$(simple-dlna-browser --cui 2>&1|head -1)" = X"simple-dlna-browser: unrecognized option '--cui'"
+for o in -s --server -p --port -f --field; do test X"$(simple-dlna-browser "${o}" 2>&1 | head -1)" = X"Option '${o}' requires a parameter" || exit 1; done
+#a media server played by a curl of our own: it keeps what it is asked and answers one folder to a browse and one file to a search
+mkdir fake
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${*}" >> asked' 'case "${*}" in' '    *#Browse*) printf "%s\n" "&lt;container id=\"64\$2\" childCount=\"3\"&gt;&lt;dc:title&gt;Folder&lt;/dc:title&gt;" ;;' '    *) printf "%s\n" "&lt;item id=\"64\$2\"&gt;&lt;dc:title&gt;Film&lt;/dc:title&gt;&lt;res&gt;http://10.0.0.9:8200/22.mp4&lt;/res&gt;" ;;' 'esac' > fake/curl
+chmod +x fake/curl
+dlna() { rm -f asked; PATH="${PWD}/fake:${PATH}" simple-dlna-browser "${@}" > said 2>said.err; }
+#a listing of a server given by hand, whatever the order, with an id or without one
+for o in '-s 10.0.0.9 -l' '-l -s 10.0.0.9' '-s10.0.0.9 -l' '--server 10.0.0.9 --list-media' '-s 10.0.0.9 -p 8200 -l' '-l -s http://10.0.0.9:8200'; do dlna ${o} && test ! -s said.err && test X"$(head -1 said)" = X"http://10.0.0.9:8200" && grep -q Folder/ said && ! grep -q -F -e '- 64$2' said && grep -q '<ObjectID>0</ObjectID>.* http://10.0.0.9:8200/ctl/ContentDir$' asked || { printf "%s\n" "${o}: $(cat said said.err)"; exit 1; }; done
+dlna -s 10.0.0.9 -l '64$2' && test ! -s said.err && grep -q -F -e '<ObjectID>64$2</ObjectID>' asked
+#and -v is heard there too, where it shows the ids
+dlna -s 10.0.0.9 -v -l && test ! -s said.err && grep -q -F -e 'Folder/ - 64$2' said && grep -q '<ObjectID>0</ObjectID>' asked
+dlna -s 10.0.0.9 -v -l '64$2' && grep -q -F -e 'Folder/ - 64$2' said && grep -q -F -e '<ObjectID>64$2</ObjectID>' asked
+#a search takes the same options
+dlna -s 10.0.0.9 Film && test ! -s said.err && test X"$(cat said)" = X"http://10.0.0.9:8200/22.mp4" && grep -q 'dc:title contains "Film"' asked
+dlna -s 10.0.0.9 -p 8200 -v -f upnp:artist Film && test ! -s said.err && test X"$(cat said)" = X"http://10.0.0.9:8200/22.mp4 - Film" && grep -q 'upnp:artist contains "Film"' asked
+@end
+
 @begin{ssl-check-expiry}
 ssl-check-expiry; test X"${?}"                      = X"1"
 ssl-check-expiry -h; test X"${?}"                   = X"0"
