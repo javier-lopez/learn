@@ -10,7 +10,7 @@
 #Usage of the works is permitted provided that this instrument is retained with the works, so that any entity that uses the works is notified of this instrument.
 #DISCLAIMER: THE WORKS ARE WITHOUT WARRANTY.
 
-VERSION="2026.12.16-19:18"
+VERSION="2026.12.16-21:16"
 
 _usage() {
     printf "%s\\n" "Usage: ${PROGNAME} [options] [pattern]"
@@ -245,7 +245,6 @@ _list_media() {
         [ "${_lmedia__servers}" ] || return 127
     else
         _lmedia__servers="${1}:${2}"
-        shift && shift
     fi
     _lmedia__verbose="${3}"
     shift && shift && shift
