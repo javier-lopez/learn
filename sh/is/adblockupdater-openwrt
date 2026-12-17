@@ -22,29 +22,29 @@ dstfile="/tmp/dnsmasq.d/adblock.conf"
 
 mkdir "/tmp/dnsmasq.d/" 2>/dev/null
 echo "Getting yoyo ad list..." # Approximately 2452 domains at the time of writing
-wget -q -O- "http://pgl.yoyo.org/adservers/serverlist.php?hostformat=unixhosts&showintro=0&mimetype=plaintext" > "${tmpfile}"
+wget -q -T 10 -O- "http://pgl.yoyo.org/adservers/serverlist.php?hostformat=unixhosts&showintro=0&mimetype=plaintext" > "${tmpfile}"
 echo "Getting winhelp2002 ad list..." # 12985 domains
-wget -q -O- "http://winhelp2002.mvps.org/hosts.txt" | grep -v "#" | \
+wget -q -T 10 -O- "http://winhelp2002.mvps.org/hosts.txt" | grep -v "#" | \
     grep -v "127.0.0.1" | sed '/^$/d' | sed 's/\ /\\ /g' | \
     awk '{print $2}' >> "${tmpfile}"
 echo "Getting adaway ad list..." # 445 domains
-wget -q -O- "http://adaway.org/hosts.txt"| grep -v "#" | grep -v "::1"  | \
+wget -q -T 10 -O- "http://adaway.org/hosts.txt"| grep -v "#" | grep -v "::1"  | \
     sed '/^$/d' | sed 's/\ /\\ /g' | awk '{print $2}' | grep -v '^\\'   | \
     grep -v '\\$' >> "${tmpfile}"
 echo "Getting hosts-file ad list..." # 28050 domains
-wget -q -O- "http://hosts-file.net/.%5Cad_servers.txt" | grep -v "#"  | \
+wget -q -T 10 -O- "http://hosts-file.net/.%5Cad_servers.txt" | grep -v "#"  | \
     grep -v "::1" | sed '/^$/d' | sed 's/\ /\\ /g' | awk '{print $2}' | \
     grep -v '^\\' | grep -v '\\$' >> "${tmpfile}"
 echo "Getting malwaredomainlist ad list..." # 1352 domains
-wget -q -O- "http://www.malwaredomainlist.com/hostslist/hosts.txt"  | \
+wget -q -T 10 -O- "http://www.malwaredomainlist.com/hostslist/hosts.txt"  | \
     grep -v "#" | sed '/^$/d' | sed 's/\ /\\ /g' | awk '{print $3}' | \
     grep -v '^\\' | grep -v '\\$' >> "${tmpfile}"
 echo "Getting adblock.gjtech ad list..." # 696 domains
-wget -q -O- "http://adblock.gjtech.net/?format=unix-hosts" | grep -v "#" | \
+wget -q -T 10 -O- "http://adblock.gjtech.net/?format=unix-hosts" | grep -v "#" | \
     sed '/^$/d' | sed 's/\ /\\ /g' | awk '{print $2}' | grep -v '^\\'    | \
     grep -v '\\$' >> "${tmpfile}"
 echo "Getting someone who cares ad list..." # 10600
-wget -q -O- "http://someonewhocares.org/hosts/hosts" | grep -v "#" | \
+wget -q -T 10 -O- "http://someonewhocares.org/hosts/hosts" | grep -v "#" | \
     sed '/^$/d' | sed 's/\ /\\ /g' | grep -v '^\\' | grep -v '\\$' | \
     awk '{print $2}' | grep -v '^\\' | grep -v '\\$' >> "${tmpfile}"
 

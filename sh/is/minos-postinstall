@@ -1,7 +1,7 @@
 #!/bin/sh
 PROGNAME="$(basename "${0}")"
 
-VERSION="2022.02.12-17:42"
+VERSION="2026.12.16-19:18"
 SRC_URL="https://raw.githubusercontent.com/javier-lopez/learn/master/sh/is"
 
 #colors
@@ -48,8 +48,8 @@ _update() {
     _u__url="${SRC_URL}/${PROGNAME}"
     _u__tmpfile="/tmp/${PROGNAME}.${$}.update"
 
-    _u__error_msg="$(wget -q -O- --no-check-certificate "${_u__url}" \
-        > "${_u__tmpfile}" 2>&1   || curl -s -L "${_u__url}"  \
+    _u__error_msg="$(wget -q -t 3 -T 10 -O- --no-check-certificate "${_u__url}" \
+        > "${_u__tmpfile}" 2>&1   || curl --connect-timeout 10 --max-time 60 -s -L "${_u__url}"  \
         > "${_u__tmpfile}" 2>&1)" || { printf "%s\\n%s\\n" \
         "ERROR: Failed to fetch update, please try later or update manually" \
         "${_u__error_msg}" >&2; return 1; }
@@ -279,7 +279,7 @@ ___docker() {
     if _is_installed "${pkg}" && [ -z "${UPGRADE}" ]; then
         printf "%s\\n" "${pkg} is already installed, skipping"
     else
-        wget -q -O- https://download.docker.com/linux/ubuntu/gpg | apt-key add -
+        wget -q -t 3 -T 10 -O- https://download.docker.com/linux/ubuntu/gpg | apt-key add -
         _is_installed "apt-add-repository" || {
             apt-get update
             apt-get install -y software-properties-common apt-transport-https
@@ -302,7 +302,7 @@ ___docker_compose() {
     if _is_installed "${pkg}" && [ -z "${UPGRADE}" ]; then
         printf "%s\\n" "${pkg} is already installed, skipping"
     else
-        latest_url=$(wget -q -O- https://api.github.com/repos/docker/compose/releases/latest | \
+        latest_url=$(wget -q -t 3 -T 10 -O- https://api.github.com/repos/docker/compose/releases/latest | \
             awk '/browser_download_url/ {gsub("\"", ""); print $2}' | \
             grep "linux-x86_64"| grep -v sha)
 
@@ -311,7 +311,7 @@ ___docker_compose() {
         if "${pkg}" --version 2>/dev/null | grep "${latest_version}" >/dev/null 2>&1; then
             printf "%s\\n" "${pkg} is latest version"
         else
-            wget -O  /usr/bin/docker-compose "${latest_url}"
+            wget -t 3 -T 30 -O  /usr/bin/docker-compose "${latest_url}"
             chmod +x /usr/bin/docker-compose
         fi
     fi
@@ -323,19 +323,19 @@ ___virtualbox() {
         printf "%s\\n" "${pkg} is already installed, skipping"
     else
         base_url="https://download.virtualbox.org/virtualbox"
-        latest_version="$(wget -q -O- "${base_url}/LATEST.TXT")"
+        latest_version="$(wget -q -t 3 -T 10 -O- "${base_url}/LATEST.TXT")"
 
         if vboxmanage --version 2>/dev/null | grep "${latest_version}" >/dev/null 2>&1; then
             printf "%s\\n" "${pkg} is latest version"
         else
             arch="$(_get_arch)"
             release="$(_get_release)"
-            latest_deb="$(wget -q -O- "${base_url}/${latest_version}/MD5SUMS" | \
+            latest_deb="$(wget -q -t 3 -T 10 -O- "${base_url}/${latest_version}/MD5SUMS" | \
                 awk "/${latest_version}/" | awk "/${release}/" | \
                 awk "/${arch}/ {gsub(\"\*\", \"\"); print \$2; exit}")"
             latest_url="${base_url}/${latest_version}/${latest_deb}"
 
-            wget -O "/tmp/${latest_deb}" "${latest_url}"
+            wget -t 3 -T 30 -O "/tmp/${latest_deb}" "${latest_url}"
             _is_installed "gdebi" || apt-get install -y gdebi-core
             apt-get install -y linux-headers-generic dkms
             gdebi --non-interactive "/tmp/${latest_deb}" && rm -rf "/tmp/${latest_deb}"
@@ -350,7 +350,7 @@ ___vagrant() {
     else
         current_version="$(vagrant version 2>/dev/null | awk '/Installed/ {print $NF; exit}')"
         latest_version="2.0.4" #newer versions break ansible integration
-        #latest_version="$(wget -q -O- https://releases.hashicorp.com/vagrant/ | \
+        #latest_version="$(wget -q -t 3 -T 10 -O- https://releases.hashicorp.com/vagrant/ | \
             #grep "vagrant_" | awk 'NR==1' | cut -d_ -f2 | sed 's:<.*::g')"
 
         if [ X"${current_version}" = X"${latest_version}" ]; then
@@ -361,7 +361,7 @@ ___vagrant() {
             latest_deb="$(basename "${latest_url}")"
             #latest_url="${base_url}/${latest_version}/vagrant_${latest_version}_linux_amd64.zip"
 
-            wget -O "/tmp/${latest_deb}" "${latest_url}"
+            wget -t 3 -T 30 -O "/tmp/${latest_deb}" "${latest_url}"
             _is_installed "gdebi" || apt-get install -y gdebi-core
             gdebi --non-interactive "/tmp/${latest_deb}" && rm -rf "/tmp/${latest_deb}"
 
@@ -399,7 +399,7 @@ ___terraform() {
     else
         current_version="$(terraform --version 2>/dev/null | \
             awk 'NR==1 {gsub("v","");print $2;exit}')"
-        latest_version="$(wget -q -O- \
+        latest_version="$(wget -q -t 3 -T 10 -O- \
             https://api.github.com/repos/hashicorp/terraform/releases/latest | \
             awk '/tag_name/ {gsub("[\"v,]","");print $2;exit}')"
 
@@ -413,7 +413,7 @@ ___terraform() {
 
             (
                 cd "${TMPDIR}"
-                wget "${latest_url}"
+                wget -t 3 -T 30 "${latest_url}"
                 _is_installed "unzip" || apt-get install -y unzip
                 unzip "$(basename "${latest_url}")"
                 mv terraform /usr/bin/terraform
@@ -458,7 +458,7 @@ ___gotty() {
     if _is_installed "${pkg}" && [ -z "${UPGRADE}" ]; then
         printf "%s\\n" "${pkg} is already installed, skipping"
     else
-        latest_url=$(wget -q -O- https://api.github.com/repos/yudai/gotty/releases | \
+        latest_url=$(wget -q -t 3 -T 10 -O- https://api.github.com/repos/yudai/gotty/releases | \
             awk '/browser_download_url/ {gsub("\"", ""); print $2}' | \
             grep linux | grep -v sha | awk '/amd64/ {print $0;exit}')
         latest_version="$(basename "$(dirname "${latest_url}")")"
@@ -469,7 +469,7 @@ ___gotty() {
             mkdir -p "${TMPDIR}"
             (
                 cd "${TMPDIR}"
-                wget "${latest_url}"
+                wget -t 3 -T 30 "${latest_url}"
                 _is_installed "tar" || apt-get install -y tar
                 tar zxf "$(basename "${latest_url}")"
                 mv "${pkg}" "/usr/bin/${pkg}"
@@ -484,7 +484,7 @@ ___ngrok() {
     if _is_installed "${pkg}" && [ -z "${UPGRADE}" ]; then
         printf "%s\\n" "${pkg} is already installed, skipping"
     else
-        latest_url="$(wget -O- -q https://ngrok.com/download | awk -F\" '/dl-linux-amd/ {print $4;exit}')"
+        latest_url="$(wget -t 3 -T 10 -O- -q https://ngrok.com/download | awk -F\" '/dl-linux-amd/ {print $4;exit}')"
         latest_version_errror="doesn't provide a mechanism to check for latest version"
 
         if "${pkg}" --version 2>/dev/null | grep "${latest_version_error}" >/dev/null 2>&1; then
@@ -493,7 +493,7 @@ ___ngrok() {
             mkdir -p "${TMPDIR}"
             (
                 cd "${TMPDIR}"
-                wget "${latest_url}"
+                wget -t 3 -T 30 "${latest_url}"
                 _is_installed "unzip" || apt-get install -y unzip
                 unzip "$(basename "${latest_url}")"
                 mv "${pkg}" "/usr/bin/${pkg}"

@@ -70,12 +70,12 @@ _update_firefox() {
     _update_firefox__arch="$(_arch)"
     [ -d "${HOME}/.bin/firefox${_update_firefox__arch}" ] && _cmd mkdir -p "${HOME}/.bin/firefox${_update_firefox__arch}"
     case "${_update_firefox__arch}" in
-        32) nightly="$(curl http://ftp.mozilla.org/pub/mozilla.org/firefox/nightly/latest-trunk/ 2>&1 \
+        32) nightly="$(curl --connect-timeout 10 --max-time 60 http://ftp.mozilla.org/pub/mozilla.org/firefox/nightly/latest-trunk/ 2>&1 \
                 | grep -o -E 'href="([^"#]+)"' | cut -d'"' -f2 | grep "linux-i686.tar.bz2")" ;;
-        64) nightly="$(curl http://ftp.mozilla.org/pub/mozilla.org/firefox/nightly/latest-trunk/ 2>&1 \
+        64) nightly="$(curl --connect-timeout 10 --max-time 60 http://ftp.mozilla.org/pub/mozilla.org/firefox/nightly/latest-trunk/ 2>&1 \
                 | grep -o -E 'href="([^"#]+)"' | cut -d'"' -f2 | grep "linux-x86_64.tar.bz2")" ;;
     esac
-    _cmd wget -c http://ftp.mozilla.org/pub/mozilla.org/firefox/nightly/latest-trunk/"${nightly}" -O /tmp/firefox.tar.bz2
+    _cmd wget -t 3 -T 30 -c http://ftp.mozilla.org/pub/mozilla.org/firefox/nightly/latest-trunk/"${nightly}" -O /tmp/firefox.tar.bz2
     _cmd "bzcat < /tmp/firefox.tar.bz2 | tar xf -C /tmp -"
     _cmd rm -rf /tmp/firefox-* "${HOME}/.bin/firefox.old"
     _cmd mv "${HOME}/.bin/firefox${_update_firefox__arch}" "${HOME}/.bin/firefox.old"

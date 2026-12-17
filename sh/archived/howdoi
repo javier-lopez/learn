@@ -8,7 +8,7 @@
 PROGNAME="$(expr "${0}" : '.*/\([^/]*\)')"
 SEARCH_ENGINES="google" #TODO 13-08-2017 02:30 >> add more search engines
 
-VERSION="2017.08.13-04:08"
+VERSION="2026.12.16-19:18"
 
 _usage() {
     printf "%b\\n" "Usage: ${PROGNAME} [options] query ..."
@@ -113,7 +113,7 @@ _update() { #replace this file with the one in the repo, when that one is newer
     #the rename is atomic because it never crosses a filesystem. The
     #certificate is checked and curl is told to fail on a 404 instead of
     #handing over the error page. stderr is left alone so you read why it failed
-    _u__new="$(wget -q -O- "${_u__url}" || curl -fsS "${_u__url}")" || { \
+    _u__new="$(wget -q -t 3 -T 10 -O- "${_u__url}" || curl --connect-timeout 10 --max-time 60 -fsS "${_u__url}")" || { \
         printf "%s\\n" \
         "ERROR: Failed to fetch update, please try later or update manually" >&2
         return 1; }
@@ -186,7 +186,7 @@ _get_links() {
         __query=""; for __site in ${__stackexchange_sites}; do
             __query="${__query} __site:${__site} OR"
         done; __query="${__query# }"; __query="${__query%OR} ${@}"
-        wget -q -U "Mozilla/5.0" "http://www.google.com/search?q=${__query}" -O- | \
+        wget -q -t 3 -T 10 -U "Mozilla/5.0" "http://www.google.com/search?q=${__query}" -O- | \
             grep -Po '(http|https)://.*/questions/[0-9]*/' | awk -F'&' '{print $1}' | awk '!/ /' | _uniq
     }
 
@@ -217,7 +217,7 @@ _get_answers() {
     _get_answers_stackexchange() {
         #the stackoverflow api doesn't print answers body
         #http://api.stackoverflow.com/2.0/usage
-        wget --no-check-certificate -q -U "Firefox/3.0.5" "${@}" -O- | \
+        wget -t 3 -T 10 --no-check-certificate -q -U "Firefox/3.0.5" "${@}" -O- | \
             awk '/answercell/,/div>/ {if ($0 ~ "div>") print "-----"; else print;}' | \
             awk '/<pre><code>/,/<\/code><\/pre>/ {gsub(/^[ \t]+<pre>/, ""); print ">>", $0}1' | \
             awk '/>>/ {print $0; getline; next}1' | \

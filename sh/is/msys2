@@ -9,10 +9,10 @@ _continue_installation_after_msys2_home_set() {
     pacman -S rsync
     pacman -S wcd
 
-    wget https://raw.githubusercontent.com/javier-lopez/dotfiles/master/.tmux.conf
-    wget https://raw.githubusercontent.com/javier-lopez/dotfiles/master/.bashrc
-    wget https://raw.githubusercontent.com/javier-lopez/dotfiles/master/.inputrc
-    wget https://raw.githubusercontent.com/javier-lopez/dotfiles/master/.vimrc
+    wget -t 3 -T 10 https://raw.githubusercontent.com/javier-lopez/dotfiles/master/.tmux.conf
+    wget -t 3 -T 10 https://raw.githubusercontent.com/javier-lopez/dotfiles/master/.bashrc
+    wget -t 3 -T 10 https://raw.githubusercontent.com/javier-lopez/dotfiles/master/.inputrc
+    wget -t 3 -T 10 https://raw.githubusercontent.com/javier-lopez/dotfiles/master/.vimrc
 }
 
 case "${PWD}" in

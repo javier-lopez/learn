@@ -1684,8 +1684,8 @@ _elasticsearch() {
     printf "%s\\n" "export  ES_HOME=${ES_HOME}" > .root_bash_profile
 
     printf "%s\\n" "[+] downloading app ... "
-    _waitfor wget -c https://download.elasticsearch.org/elasticsearch/elasticsearch/elasticsearch-${elasticsearch_version}.tar.gz
-    _waitfor wget -c http://github.com/elasticsearch/elasticsearch-servicewrapper/archive/master.zip
+    _waitfor wget -t 3 -T 30 -c https://download.elasticsearch.org/elasticsearch/elasticsearch/elasticsearch-${elasticsearch_version}.tar.gz
+    _waitfor wget -t 3 -T 30 -c http://github.com/elasticsearch/elasticsearch-servicewrapper/archive/master.zip
 
     printf "%s\\n" "[+] uncompresing files ... "
     _waitfor "zcat < elasticsearch-${elasticsearch_version}.tar.gz | tar xvf -"
@@ -1722,7 +1722,7 @@ _redis() {
     printf "%s\\n" "export  REDIS_HOME=${REDIS_HOME}" >> .root_bash_profile
 
     printf "%s\\n" "[+] downloading app ... "
-    _waitfor wget -c http://redis.googlecode.com/files/redis-${redis_version}.tar.gz
+    _waitfor wget -t 3 -T 30 -c http://redis.googlecode.com/files/redis-${redis_version}.tar.gz
 
     printf "%s\\n" "[+] uncompresing files ... "
     _waitfor "zcat < redis-${redis_version}.tar.gz | tar xvf -"
@@ -1759,7 +1759,7 @@ _logstash() {
     printf "%s\\n" "[+] downloading app ... "
 
     #source <(cat .root_bash_profile)
-    _waitfor wget -c http://logstash.objects.dreamhost.com/release/logstash-${logstash_version}-flatjar.jar
+    _waitfor wget -t 3 -T 30 -c http://logstash.objects.dreamhost.com/release/logstash-${logstash_version}-flatjar.jar
     [ ! -f ./logstash-"${logstash_version}"-flatjar.jar ] && { printf "%s\\n" "Download step failed"; exit 1; }
 
     printf "%s\\n" "[+] installing ... "
@@ -1783,7 +1783,7 @@ _kibana() {
     printf "%b\\n" "\033[1m-----------------------\033[7m Kibana \033[0m\033[1m----------------------------\033[0m"
 
     printf "%s\\n" "[+] downloading app ... "
-    _waitfor wget -c https://github.com/elasticsearch/kibana/archive/master.tar.gz -O kibana.tar.gz
+    _waitfor wget -t 3 -T 30 -c https://github.com/elasticsearch/kibana/archive/master.tar.gz -O kibana.tar.gz
 
     printf "%s\\n" "[+] uncompresing files ... "
     _waitfor "zcat < kibana.tar.gz | tar xvf -"
@@ -1815,7 +1815,7 @@ _party() {
         _cmdsudo sudo service logstash-shipper start
     fi
 
-    external_ip="$(curl -s ifconfig.me)"
+    external_ip="$(curl --connect-timeout 10 --max-time 60 -s ifconfig.me)"
     printf "%b\\n" "\033[1m----------------------\033[7m DONE \033[0m\033[1m-------------------\033[0m"
     printf "\\n"
     printf "%s\\n" "You can now add new clients, add the following to their /etc/rsyslog.d/remote.conf file:"
