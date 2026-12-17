@@ -1,6 +1,6 @@
 #!/bin/sh
 #https://github.com/PeterDaveHello/tor-socks-proxy
-VERSION="2018.10.09-10:39"
+VERSION="2026.12.16-19:18"
 SRC_URL="https://raw.githubusercontent.com/javier-lopez/learn/master/sh/tools/"
 
 PROGNAME="$(basename "${0}")"
@@ -59,8 +59,8 @@ _update() {
     _u__url="${SRC_URL}/${PROGNAME}"
     _u__tmpfile="/tmp/${PROGNAME}.${$}.update"
 
-    _u__error_msg="$(wget -q -O- --no-check-certificate "${_u__url}" \
-        > "${_u__tmpfile}" 2>&1   || curl -s -L "${_u__url}"  \
+    _u__error_msg="$(wget -q -t 3 -T 10 -O- --no-check-certificate "${_u__url}" \
+        > "${_u__tmpfile}" 2>&1   || curl --connect-timeout 10 --max-time 60 -s -L "${_u__url}"  \
         > "${_u__tmpfile}" 2>&1)" || { printf "%s\\n%s\\n" \
         "ERROR: Failed to fetch update, please try later or update manually" \
         "${_u__error_msg}" >&2; return 1; }
