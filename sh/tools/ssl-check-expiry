@@ -5,7 +5,7 @@
 #example: ssl-check-expiry -d 15 google.com #check if domain ssl expires in less than 15 days
 # https://google.com is OK, ssl certificate expires in: 250 days
 
-VERSION="2026.12.16-19:18"
+VERSION="2026.12.16-21:14"
 
 PROGNAME="$(expr "${0}" : '.*/\([^/]*\)')"
 
@@ -41,8 +41,37 @@ _is_int() {
     esac
 }
 
+_s_client() { #$1 host:port, anything else is another option for openssl
+    #openssl waits for a silent host for ever and macos has no timeout(1), so
+    #the clock is a sleep: openssl stops it as soon as it is done, and when it
+    #runs to its end it is openssl that gets stopped. Both are waited for, so
+    #nothing is left running
+    sleep 10 >/dev/null 2>&1 &
+    _s_client__clock="${!}"
+    (
+        openssl s_client -connect "${@}" </dev/null 2>/dev/null &
+        trap "kill ${!}; wait ${!}; exit" TERM
+        wait "${!}"
+        kill "${_s_client__clock}"
+    ) 2>/dev/null &
+    _s_client__call="${!}"
+    trap 'kill "${_s_client__clock}" "${_s_client__call}" 2>/dev/null; exit 130' HUP INT TERM
+
+    _s_client__status="0"
+    if wait "${_s_client__clock}" 2>/dev/null; then
+        kill "${_s_client__call}" 2>/dev/null
+        _s_client__status="1"
+    fi
+    wait "${_s_client__call}" 2>/dev/null
+    return "${_s_client__status}"
+}
+
 _ssl_check_expiry() {
-    expiration_date="$(date -d "$(echo | openssl s_client -connect ${1}:443 2>/dev/null | \
+    answer="$(_s_client "${1}:443")" || {
+        _error_msg "${1}: no answer in 10 seconds"
+        return 1
+    }
+    expiration_date="$(date -d "$(printf "%s\\n" "${answer}" | \
         openssl x509 -noout -dates|grep notAfter|cut -d= -f2)" +%s)"
     today_date="$(date +%s)"
     days_to_expire="$((($expiration_date - $today_date)/86400))"
