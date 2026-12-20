@@ -25,7 +25,7 @@
 #code/learn/sh/is/kernel-ck-ubuntu
 #...
 
-VERSION="2026.12.16-22:42"
+VERSION="2026.12.19-11:55"
 
 _basename() {
     [ -z "${1}" ] && return 1 || _basename__name="${1}"
@@ -166,6 +166,10 @@ _printtime() {
     printf "%s\\n" "${_printtime__day}d ${_printtime__hour}h ${_printtime__min}m ${_printtime__sec}s"
 }
 
+_quote() { #a word the rsync command is eval'd with: in single quotes, a ' closed and escaped
+    printf "'%s'" "$(printf "%s" "${1}" | sed "s/'/'\\\\''/g")"
+}
+
 _internetavailable() {
     ping -q -w 1 -c 1 google.com >/dev/null 2>&1 && return 0 || return 1
 }
@@ -207,7 +211,7 @@ _backup() {
 
         #an exclude file is optional: rsync ends at once on one it cannot open
         if [ -f "${_backup_exclude_file}" ]; then
-            _backup__exclude="--exclude-from=${_backup_exclude_file}"
+            _backup__exclude="$(_quote "--exclude-from=${_backup_exclude_file}")"
             _verbose "exclude file : ${_backup_exclude_file}"
         else
             _backup__exclude=""
@@ -215,19 +219,21 @@ _backup() {
         _verbose "realpath     : ${_backup__realpath}"
         _verbose "remotepath   : ${_backup__remotepath}"
 
+        #the command is eval'd: the paths are quoted, or one with a space in
+        #its name is two arguments and its copy fails
         if [ -d "${_backup__realpath}" ]; then
             _backup__rsync="$(printf "%s %s %s %s %s %s" "rsync ${_backup__dry_run} -avz"  \
                 "-e \"ssh -p ${_backup__remote_port} -i ${_backup__sshkey}\" --partial" \
                 "--one-file-system --delete ${_backup__exclude}"     \
                 "${_backup__extra_flags}" \
-                "${_backup__realpath}/"   \
-                "${_backup__remote_user}@${_backup__remote_server}/${_backup__remotepath}")"
+                "$(_quote "${_backup__realpath}/")"   \
+                "$(_quote "${_backup__remote_user}@${_backup__remote_server}/${_backup__remotepath}")")"
         elif [ -f "${_backup__realpath}" ]; then
             _backup__rsync="$(printf "%s %s %s %s %s" "rsync ${_backup__dry_run} -avz"   \
                "-e \"ssh -p ${_backup__remote_port} -i ${_backup__sshkey}\" --partial"   \
                "--one-file-system --delete --partial ${_backup__extra_flags}"            \
-               "${_backup__realpath}" \
-               "${_backup__remote_user}@${_backup__remote_server}/${_backup__remotepath}")"
+               "$(_quote "${_backup__realpath}")" \
+               "$(_quote "${_backup__remote_user}@${_backup__remote_server}/${_backup__remotepath}")")"
         fi
         _verbose "exec         : ${_backup__rsync}"
         #rsync's exit is kept (a pipe into tee answers tee's) through a fd of
