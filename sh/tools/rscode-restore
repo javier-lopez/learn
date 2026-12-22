@@ -1,0 +1,643 @@
+#!/bin/sh
+#description: reopen the RSCode windows lost in a crash, a reboot or a slip
+
+#RSCode writes its list of windows when it quits and at no other time, so a
+#crash or a reboot leaves nothing to come back to. This looks at it from the
+#outside, every minute, from cron: a window keeps the database of its folder
+#open, so /proc/PID/fd says which folders are open right now, with no help from
+#RSCode and nothing to lose when it dies.
+#
+#the database sits in a directory named after an id and not after the folder,
+#so the folders RSCode knows about (Backups/workspaces.json) are put through
+#the same sum until one gives that id: MD5 of the path and the folder's birth
+#time in milliseconds, or of the lowercased path of a .code-workspace file.
+#
+#what is kept, in ~/.local/state/rscode-restore:
+#   sessions/BOOT-PID-START  one RSCode run each, so what is opened after a
+#                            reboot never lands on the list from before it. A
+#                            header, then snapshots, oldest first; the file's
+#                            mtime is when that run was last seen alive
+#   ids                      the ids worked out so far, with their folders
+#   log                      windows whose folder could not be worked out
+#   launch.log               what the launcher said the last time it was used
+
+RSCODE_RESTORE_PROC="${RSCODE_RESTORE_PROC:-/proc}"
+RSCODE_RESTORE_WAIT="${RSCODE_RESTORE_WAIT:-60}"
+
+_rr_state="${HOME:?}/.local/state/rscode-restore"
+_rr_sessions="${_rr_state}/sessions"
+_rr_max_sessions="30"   #runs of RSCode kept
+_rr_max_snapshots="100" #snapshots kept of each
+_rr_max_list="20"       #snapshots --list shows
+_rr_stale="180"         #seconds without a snapshot that --status complains of
+_rr_tab="$(printf "\\t")"
+
+_usage() {
+    printf "%s\\n" "Usage: rscode-restore [--dry-run] [--from ID]" \
+        "       rscode-restore --list|--status|--snapshot|--cron|--no-cron" \
+        "Reopen the RSCode windows lost in a crash, a reboot or a slip." \
+        "" \
+        "With no option, opens the last folders of the RSCode run before the current" \
+        "one, or of the last run if RSCode is closed. Folders already open and folders" \
+        "that no longer exist are skipped." \
+        "" \
+        "  -n, --dry-run     say what would be opened, open nothing" \
+        "  -f, --from ID     use that snapshot instead, any one --list shows. This is" \
+        "                    how a window closed by mistake comes back" \
+        "  -l, --list        the last ${_rr_max_list} snapshots and their folders" \
+        "  -s, --status      whether snapshots are being taken, and what is open now" \
+        "      --snapshot    take one snapshot now, which is what cron runs" \
+        "      --cron        take one every minute, added to your crontab once" \
+        "      --no-cron     take that line out of your crontab, keep the history" \
+        "  -h, --help        show this message and exit" \
+        "" \
+        "Setup: rscode-restore --cron" \
+        "Files: ${_rr_state} (remove it to forget everything)" \
+        "Environment: RSCODE_RESTORE_LAUNCHER  the rscode command to use, when it is" \
+        "                                      not the one on the PATH" \
+        "             RSCODE_RESTORE_WAIT      seconds to wait for a window (60)"
+}
+
+_err() { printf "%s\\n" "rscode-restore: ${*}" >&2; }
+
+_die() { _err "${@}"; exit 1; }
+
+_when() { date -d "@${1}" "+%Y-%m-%d %H:%M:%S %Z"; }
+
+_write() { #FILE < content, whole or not at all
+    #this exists for the day the machine goes down, so the bytes are on the disk
+    #before the name points at them
+    if cat > "${_rr_state}/.tmp" && sync "${_rr_state}/.tmp"; then
+        mv -f "${_rr_state}/.tmp" "${1}" && return 0
+    fi
+    rm -f "${_rr_state:?}/.tmp"
+    _err "cannot write ${1}"
+    return 1
+}
+
+_log() { #a line for whoever is looking, and the same one in a file: cron's
+         #output goes to a mail nobody has set up
+    _err "${@}"
+    { [ -f "${_rr_state}/log" ] && tail -n 199 "${_rr_state}/log"
+      printf "%s\\n" "$(date "+%Y-%m-%d %H:%M:%S %Z") ${*}"
+    } | _write "${_rr_state}/log"
+}
+
+#=============================== what is open ==================================
+
+_instances() { #every running RSCode, one "I KEY PID DATADIRARG DATADIR" line
+               #each, followed by a "W ID" line for each of its windows
+    _instances__boot="$(cat "${RSCODE_RESTORE_PROC}/sys/kernel/random/boot_id")" || return 1
+    for _instances__p in "${RSCODE_RESTORE_PROC}"/[0-9]*; do
+        #processes come and go while this loop runs, and the ones of other
+        #users do not say what they are: neither is an error
+        { read -r _instances__c < "${_instances__p}/comm"; } 2>/dev/null || continue
+        [ X"${_instances__c}" = X"rscode" ] || continue
+        #the launcher is a script of the same name, only its exe tells it apart
+        case "$(readlink "${_instances__p}/exe" 2>/dev/null)" in
+            */rscode|*"/rscode (deleted)") ;;
+            *) continue ;;
+        esac
+        _instances__f="$(readlink "${_instances__p}"/fd/* 2>/dev/null | awk '
+            { sub(/ \(deleted\)$/, ""); i = index($0, "/User/workspaceStorage/") }
+            !/\/state\.vscdb$/ { next }
+            i {
+                data = substr($0, 1, i - 1)
+                id = substr($0, i + 23); sub(/\/.*/, "", id)
+                if (!seen[id]++) ids = ids "\nW\t" id
+                next
+            }
+            { i = index($0, "/User/globalStorage/") }
+            i && data == "" { data = substr($0, 1, i - 1) }
+            END { if (data != "") print data ids }')"
+        #no database open: a launch on its way to the RSCode already running
+        [ -n "${_instances__f}" ] || continue
+        { read -r _instances__s < "${_instances__p}/stat"; } 2>/dev/null || continue
+        _instances__a="$(tr '\000' '\n' 2>/dev/null < "${_instances__p}/cmdline" | \
+            awk '/^--user-data-dir(=|$)/ { f = 1 } END { print f + 0 }')"
+        #the name in the second field may hold anything, what follows the last
+        #parenthesis is fields: the 2nd is the parent, the 20th the start time
+        set -- ${_instances__s##*) }
+        printf "I\\t%s\\t%s\\t%s\\t%s\\t%s\\n" "${2}" \
+            "${_instances__boot}-${_instances__p##*/}-${20}" \
+            "${_instances__p##*/}" "${_instances__a}" "${_instances__f}"
+    done | awk -F "\\t" '
+        #between a fork and its exec a child of RSCode is the same program with
+        #the same files open, and it is not one more RSCode
+        { line[NR] = $0 }
+        $1 == "I" { pid[$4] = 1 }
+        END {
+            for (n = 1; n <= NR; n++) {
+                split(line[n], f, "\t")
+                if (f[1] == "I") {
+                    keep = !(f[2] in pid)
+                    sub(/^I\t[^\t]*\t/, "I\t", line[n])
+                }
+                if (keep) print line[n]
+            }
+        }'
+}
+
+_folder_id() { #PATH -> the name RSCode gives to its storage
+    if [ -d "${1}" ]; then
+        _folder_id__b="$(stat -L -c "%.9W" -- "${1}")" || return 1
+        case "${_folder_id__b}" in
+            [1-9]*.*) _folder_id__f="${_folder_id__b#*.}"
+                      _folder_id__b="${_folder_id__b%.*}${_folder_id__f%??????}" ;;
+            *)        _folder_id__b="" ;; #a file system that keeps no birth time
+        esac
+        printf "%s%s" "${1}" "${_folder_id__b}"
+    else
+        printf "%s" "${1}" | awk '{ printf "%s", tolower($0) }'
+    fi | md5sum | awk '{ print $1 }'
+}
+
+_known_paths() { #DATADIR -> the folders and workspace files RSCode knows
+    [ -f "${1}/Backups/workspaces.json" ] || return 0
+    LC_ALL=C awk '
+        function hex(c) { return index("0123456789abcdef", tolower(c)) - 1 }
+        function decode(s,   r, i) {
+            while (i = index(s, "%")) {
+                r = r substr(s, 1, i - 1) \
+                    sprintf("%c", hex(substr(s, i + 1, 1)) * 16 + hex(substr(s, i + 2, 1)))
+                s = substr(s, i + 3)
+            }
+            return r s
+        }
+        { s = s $0 }
+        END {
+            while (match(s, /"(folderUri|configURIPath)":[ ]*"file:\/\/[^"\\]*"/)) {
+                u = substr(s, RSTART, RLENGTH - 1); s = substr(s, RSTART + RLENGTH)
+                sub(/^[^:]*:[ ]*"file:\/\//, "", u); u = decode(u)
+                #one path is one line in every file here
+                if (u !~ /[\n\t]/) print u
+            }
+        }' "${1}/Backups/workspaces.json"
+}
+
+_resolve_with() { #IDS, one a line -> "open PATH" or "lost ID" for each
+    printf "%s\\n" "${_resolve__table}" "" "${1}" | LC_ALL=C awk -F "\\t" '
+        !ids && $0 == "" { ids = 1; next }
+        !ids { path[$1] = substr($0, length($1) + 2); next }
+        $0 != "" { print (path[$0] != "" ? "open\t" path[$0] : "lost\t" $0) }' | \
+        LC_ALL=C sort -u
+}
+
+_resolve() { #DATADIR IDS -> _resolve__body, and _resolve__table: ids and paths
+    _resolve__table="$([ -f "${_rr_state}/ids" ] && cat "${_rr_state}/ids")"
+    [ -n "${_resolve__table}" ] || _resolve__table="-${_rr_tab}"
+    _resolve__body="$(_resolve_with "${2}")"
+    #an id is the sum of a path, so what was worked out once stays true and the
+    #sums are only made when there is something new
+    case "${_resolve__body}" in *"lost${_rr_tab}"*) ;; *) return 0 ;; esac
+    _resolve__new="$(_known_paths "${1}" | while IFS= read -r _resolve__p; do
+        [ -e "${_resolve__p}" ] || continue
+        printf "%s\\t%s\\n" "$(_folder_id "${_resolve__p}")" "${_resolve__p}"
+    done)"
+    [ -n "${_resolve__new}" ] || return 0
+    _resolve__table="${_resolve__table}
+${_resolve__new}"
+    _resolve__body="$(_resolve_with "${2}")"
+}
+
+_field() { #NAME FILE -> that field of a session's header
+    awk -F "\\t" -v n="${1}" '$1 == "snap" { exit }
+        $1 == n { print substr($0, length(n) + 2); exit }' "${2}"
+}
+
+_live() { #what is running now: _live__rows, _live__keys and _live__ids
+    _live__rows="$(_instances)" || _die "cannot read ${RSCODE_RESTORE_PROC}"
+    _live__keys="$(printf "%s\\n" "${_live__rows}" | awk -F "\\t" '$1 == "I" { print $2 }')"
+    _live__ids="$(printf "%s\\n" "${_live__rows}" | awk -F "\\t" '$1 == "W" { print $2 }')"
+}
+
+_live_field() { #KEY pid|arg|data
+    printf "%s\\n" "${_live__rows}" | awk -F "\\t" -v k="${1}" -v n="${2}" '
+        $1 == "I" && $2 == k { print (n == "pid" ? $3 : (n == "arg" ? $4 : $5)); exit }'
+}
+
+_live_ids() { #KEY -> the ids of its windows
+    printf "%s\\n" "${_live__rows}" | awk -F "\\t" -v k="${1}" '
+        $1 == "I" { on = ($2 == k); next } on { print $2 }'
+}
+
+_has_line() { #LINE TEXT
+    case "
+${2}
+" in *"
+${1}
+"*) return 0 ;; esac
+    return 1
+}
+
+#================================ the launcher =================================
+
+_runnable() { case "${1}" in /*) [ -f "${1}" ] && [ -x "${1}" ] ;; *) false ;; esac; }
+
+_launcher_of() { #PID -> the command that starts that RSCode
+    #the PATH it was started with finds the same wrapper its user types, which
+    #matters from cron, whose own PATH has nothing in it
+    _launcher_of__p="$(tr '\000' '\n' 2>/dev/null < "${RSCODE_RESTORE_PROC}/${1}/environ" | \
+        awk '/^PATH=/ { print substr($0, 6); exit }')"
+    _launcher_of__e="$(readlink "${RSCODE_RESTORE_PROC}/${1}/exe" 2>/dev/null)"
+    _launcher_of__e="${_launcher_of__e% (deleted)}"
+    for _launcher_of__c in "$(PATH="${_launcher_of__p}"; command -v rscode)" \
+        "${_launcher_of__e%/*}/bin/rscode" "${_launcher_of__e}"; do
+        _runnable "${_launcher_of__c}" && { printf "%s" "${_launcher_of__c}"; return 0; }
+    done
+    return 1
+}
+
+_launcher() { #the command to open a folder with
+    if [ -n "${RSCODE_RESTORE_LAUNCHER:-}" ]; then
+        _runnable "${RSCODE_RESTORE_LAUNCHER}" && { printf "%s" "${RSCODE_RESTORE_LAUNCHER}"; return 0; }
+        _err "RSCODE_RESTORE_LAUNCHER is not an executable with its full path: ${RSCODE_RESTORE_LAUNCHER}"
+        return 1
+    fi
+    _launcher__c="$(command -v rscode)"
+    _runnable "${_launcher__c}" && { printf "%s" "${_launcher__c}"; return 0; }
+    for _launcher__k in ${_live__keys}; do
+        _launcher_of "$(_live_field "${_launcher__k}" pid)" && return 0
+    done
+    for _launcher__k in $(_session_keys); do
+        _launcher__c="$(_field launcher "${_rr_sessions}/${_launcher__k}")"
+        _runnable "${_launcher__c}" && { printf "%s" "${_launcher__c}"; return 0; }
+    done
+    _err "cannot find the rscode launcher: it is not on the PATH, RSCode is not running and the" \
+         "one used before is gone. Say where it is with RSCODE_RESTORE_LAUNCHER=/path/to/rscode"
+    return 1
+}
+
+#================================= snapshots ===================================
+
+_session_keys() { #newest seen first
+    [ -d "${_rr_sessions}" ] || return 0
+    ls -t "${_rr_sessions}"
+}
+
+_last_body() { #FILE -> the folders of its last snapshot
+    awk '/^snap\t/ { b = ""; next } /^(open|lost)\t/ { b = b $0 "\n" } END { printf "%s", b }' "${1}"
+}
+
+_new_id() { #STAMP -> it, or it and a number when that second has one already
+    cat "${_rr_sessions}"/* 2>/dev/null | awk -v s="${1}" '
+        $1 == "snap" { has[$2] = 1 }
+        END { i = s; for (n = 2; i in has; n++) i = s "-" n; print i }'
+}
+
+_record() { #KEY: put down what that RSCode has open, if it is news
+    _record__data="$(_live_field "${1}" data)"
+    _record__pid="$(_live_field "${1}" pid)"
+    _record__f="${_rr_sessions}/${1}"
+    _resolve "${_record__data}" "$(_live_ids "${1}")"
+
+    #an id nobody can name is said the first time it is seen and remembered with
+    #no folder: once a minute it would be noise
+    _record__old="$([ -f "${_rr_state}/ids" ] && cat "${_rr_state}/ids")"
+    for _record__i in $(printf "%s\\n" "${_resolve__body}" | awk '$1 == "lost" { print $2 }'); do
+        _has_line "${_record__i}${_rr_tab}" "${_record__old}" && continue
+        _log "a window is open whose folder is unknown, it cannot be restored: id ${_record__i}" \
+             "(a window without a folder, or one missing from ${_record__data}/Backups/workspaces.json)" || return 1
+        _resolve__table="${_resolve__table}
+${_record__i}${_rr_tab}"
+    done
+    _record__new="$(printf "%s\\n" "${_resolve__table}" | LC_ALL=C awk -F "\\t" '
+        { if (!($1 in l)) o[++n] = $1; if (!($1 in l) || $2 != "") l[$1] = $0 }
+        END { for (i = (n > 500 ? n - 499 : 1); i <= n; i++) print l[o[i]] }')"
+    if [ X"${_record__new}" != X"${_record__old}" ]; then
+        printf "%s\\n" "${_record__new}" | _write "${_rr_state}/ids" || return 1
+    fi
+
+    #no folder open is what a RSCode on its way out looks like
+    case "${_resolve__body}" in *"open${_rr_tab}"*) ;; *) return 0 ;; esac
+    if [ -f "${_record__f}" ] && [ X"$(_last_body "${_record__f}")" = X"${_resolve__body}" ]; then
+        touch "${_record__f}"
+        return "${?}"
+    fi
+
+    _record__now="$(date "+%Y%m%d-%H%M%S %s")"
+    { printf "%s\\t%s\\n" "data" "${_record__data}" \
+          "datadirarg" "$(_live_field "${1}" arg)" \
+          "launcher" "$(_launcher_of "${_record__pid}")"
+      [ -f "${_record__f}" ] && awk -v max="${_rr_max_snapshots}" '
+          NR == FNR { if (/^snap\t/) n++; next }
+          /^snap\t/ { i++ }
+          i && i > n - max + 1' "${_record__f}" "${_record__f}"
+      printf "snap\\t%s\\t%s\\n%s\\n" "$(_new_id "${_record__now% *}")" \
+          "${_record__now#* }" "${_resolve__body}"
+    } | _write "${_record__f}"
+}
+
+_snapshot() {
+    _live
+    [ -n "${_live__keys}" ] || return 0
+    mkdir -p "${_rr_sessions}" || exit 1
+    exec 9> "${_rr_state}/lock"
+    flock -w 30 9 || _die "another snapshot has been running for 30 seconds"
+    _snapshot__r="0"
+    for _snapshot__k in ${_live__keys}; do
+        _record "${_snapshot__k}" || _snapshot__r="1"
+    done
+    for _snapshot__k in $(_session_keys | awk -v max="${_rr_max_sessions}" 'NR > max'); do
+        rm -f "${_rr_sessions:?}/${_snapshot__k:?}" || _snapshot__r="1"
+    done
+    return "${_snapshot__r}"
+}
+
+_list() {
+    _live
+    _list__n="0"
+    for _list__k in $(_session_keys); do
+        if _has_line "${_list__k}" "${_live__keys}"; then
+            _list__h="RSCode running now"
+        else
+            _list__h="RSCode closed, last seen $(_when "$(stat -c %Y "${_rr_sessions}/${_list__k}")")"
+        fi
+        _list__t="$(awk '/^snap\t/ { n++ } n { b[n] = b[n] $0 "\n" }
+            END { for (; n > 0; n--) printf "%s", b[n] }' "${_rr_sessions}/${_list__k}")"
+        while IFS="${_rr_tab}" read -r _list__a _list__b _list__c; do
+            case "${_list__a}" in
+                snap) _list__n="$((${_list__n} + 1))"
+                      [ "${_list__n}" -gt "${_rr_max_list}" ] && return 0
+                      [ -n "${_list__h}" ] && printf "%s\\n" "${_list__h}"
+                      _list__h=""
+                      printf "  %s  %s\\n" "${_list__b}" "$(_when "${_list__c}")" ;;
+                open) printf "      %s\\n" "${_list__b}" ;;
+                lost) printf "      (unknown folder, id %s)\\n" "${_list__b}" ;;
+            esac
+        done <<LIST
+${_list__t}
+LIST
+    done
+    [ "${_list__n}" -gt "0" ] || printf "%s\\n" "no snapshots yet"
+}
+
+#================================== restore ====================================
+
+_pick() { #[ID] -> _pick__key, _pick__id, _pick__when and _pick__body
+    _pick__id=""
+    for _pick__key in $(_session_keys); do
+        [ -z "${1}" ] && _has_line "${_pick__key}" "${_live__keys}" && continue
+        _pick__l="$(awk -v i="${1}" '$1 == "snap" && (i == "" || $2 == i) { l = $2 " " $3 }
+            END { print l }' "${_rr_sessions}/${_pick__key}")"
+        [ -n "${_pick__l}" ] || continue
+        _pick__id="${_pick__l% *}"; _pick__when="${_pick__l#* }"
+        _pick__body="$(awk -v i="${_pick__id}" '$1 == "snap" { on = ($2 == i); next } on' \
+            "${_rr_sessions}/${_pick__key}")"
+        return 0
+    done
+    return 1
+}
+
+_hint() { #a run closed window by window ends in a short list: the longest one
+    awk -v i="${_pick__id}" '
+        $1 == "snap" { id = $2; n[id] = 0 }
+        $1 == "open" { n[id]++; if (n[id] >= n[best]) best = id }
+        END { if (n[best] > n[i]) print best " " n[best] }' "${_rr_sessions}/${_pick__key}"
+}
+
+_is_open() { _has_line "$(_folder_id "${1}")" "${_live__ids}"; }
+
+_open() { #LAUNCHER PATH -> 0 once its window is there
+    _open__l="${1}"; _open__p="${2}"; shift
+    if [ X"$(_field datadirarg "${_rr_sessions}/${_pick__key}")" = X"1" ]; then
+        set -- "--user-data-dir" "$(_field data "${_rr_sessions}/${_pick__key}")" "${1}"
+    fi
+    #--new-window because window.openFoldersInNewWindow can be set to put the
+    #folder in the window already open, in place of what it has. setsid because
+    #the window has to outlive this terminal. The variables are the ones a
+    #terminal inside RSCode hands down, and the question RSCode asks under WSL,
+    #which nobody would be there to answer
+    ( unset VSCODE_CWD ELECTRON_RUN_AS_NODE
+      DONT_PROMPT_WSL_INSTALL="1"; export DONT_PROMPT_WSL_INSTALL
+      cd / && exec setsid sh -c '"${@}" || printf "%s\n" "launcher failed: ${?}"' sh \
+          "${_open__l}" "--new-window" "${@}"
+    ) > "${_rr_state}/launch.log" 2>&1 < /dev/null &
+
+    #the launcher answers at once whatever happens next, so the proof is the
+    #window itself. Waiting for it also keeps two launches from both finding no
+    #RSCode to talk to, and becoming two of them
+    _open__n="0"
+    while :; do
+        _live
+        _is_open "${_open__p}" && return 0
+        case "$(cat "${_rr_state}/launch.log")" in
+            *"launcher failed: "*)
+                _err "could not open ${_open__p}: $(cat "${_rr_state}/launch.log")"
+                return 1 ;;
+        esac
+        [ "${_open__n}" -ge "$((${RSCODE_RESTORE_WAIT} * 5))" ] && break
+        sleep 0.2; _open__n="$((${_open__n} + 1))"
+    done
+    _err "no window for ${_open__p} after ${RSCODE_RESTORE_WAIT} seconds"
+    return 1
+}
+
+_restore() { #DRY FROM
+    _restore__w="$(_trigger)" || _err "warning: no snapshots are being taken. ${_restore__w}"
+    _live
+    if ! _pick "${2}"; then
+        [ -n "${2}" ] && _die "no snapshot is called '${2}', see rscode-restore --list"
+        _die "there is no earlier RSCode run to restore, see rscode-restore --list"
+    fi
+    printf "%s\\n" "snapshot ${_pick__id}, taken $(_when "${_pick__when}")"
+
+    _restore__todo=""
+    while IFS="${_rr_tab}" read -r _restore__t _restore__p; do
+        if [ X"${_restore__t}" = X"lost" ]; then
+            printf "%s\\n" "unknown folder, cannot open: id ${_restore__p}"
+        elif [ ! -e "${_restore__p}" ]; then
+            printf "%s\\n" "no longer there: ${_restore__p}"
+        elif _is_open "${_restore__p}"; then
+            printf "%s\\n" "already open: ${_restore__p}"
+        else
+            _restore__todo="${_restore__todo}${_restore__p}
+"
+        fi
+    done <<BODY
+${_pick__body}
+BODY
+    _restore__h="$(_hint)"
+    [ -n "${_restore__h}" ] && [ -z "${2}" ] && printf "%s\\n" \
+        "note: that run had ${_restore__h#* } folders open before, rscode-restore --from ${_restore__h% *}"
+    [ -n "${_restore__todo}" ] || { printf "%s\\n" "nothing to open"; return 0; }
+    _restore__l="$(_launcher)" || return 1
+
+    _restore__r="0"
+    while IFS= read -r _restore__p; do
+        [ -n "${_restore__p}" ] || continue
+        if [ -n "${1}" ]; then
+            printf "%s\\n" "would open: ${_restore__p}"
+        elif _is_open "${_restore__p}"; then
+            #RSCode may bring windows back on its own when it starts
+            printf "%s\\n" "already open: ${_restore__p}"
+        elif _open "${_restore__l}" "${_restore__p}"; then
+            printf "%s\\n" "opened: ${_restore__p}"
+        else
+            _restore__r="1"
+            [ -n "${_live__keys}" ] || { _err "RSCode did not start, not trying the rest"; break; }
+        fi
+    done <<TODO
+${_restore__todo}
+TODO
+    return "${_restore__r}"
+}
+
+#=================================== cron ======================================
+
+_self() { #the path of this file that lasts
+    #the link shundle keeps in its bin directory survives the bundle moving. On
+    #a first install PostInstall runs before the links are made, so there it is
+    #this file where it is, and the next update changes the line to the link
+    _self__l="${SHUNDLE_BIN:-${HOME}/.bin}/rscode-restore"
+    [ -x "${_self__l}" ] && { printf "%s" "${_self__l}"; return 0; }
+    case "${0}" in
+        */*) _self__d="${0%/*}" ;;
+        *)   _self__d="." ;;
+    esac
+    [ -f "${_self__d:-/}/${0##*/}" ] || { _err "cannot tell where this script is: ${0}"; return 1; }
+    _self__l="$(cd -- "${_self__d:-/}" && pwd)/${0##*/}"
+    [ -x "${_self__l}" ] || { _err "cron could not run ${_self__l}, it is not executable"; return 1; }
+    printf "%s" "${_self__l}"
+}
+
+_cron_read() { #_cron_read__tab, to the last newline. 1: it could not be read
+    command -v crontab >/dev/null 2>&1 || { _err "no crontab command on this system"; return 1; }
+    #the x keeps the newlines at the end, which $() would drop
+    _cron_read__tab="$(crontab -l 2>/dev/null; _cron_read__s="${?}"; printf "x"; exit "${_cron_read__s}")"
+    _cron_read__s="${?}"
+    _cron_read__tab="${_cron_read__tab%x}"
+    [ "${_cron_read__s}" -eq "0" ] && return 0
+    #having no crontab and failing to read it are the same exit status, and only
+    #the first may be written over
+    _cron_read__e="$(LC_ALL=C crontab -l 2>&1 >/dev/null)"
+    case "${_cron_read__e}" in
+        *"no crontab for"*) _cron_read__tab=""; return 0 ;;
+    esac
+    _err "cannot read your crontab, leaving it alone: ${_cron_read__e}"
+    return 1
+}
+
+_cron_edit() { #put|cut|get [COMMAND]: the crontab with our line in it once,
+               #or without it, or only the command of that line
+    #ours is a line whose whole command is this script and --snapshot. One that
+    #only mentions it, or does something else besides, is somebody's own
+    printf "%s" "${_cron_read__tab}" | RSCODE_RESTORE_CMD="${2}" awk -v op="${1}" '
+        {
+            ours = 0
+            if ($0 !~ /^[ \t]*[#@]/ && match($0, /^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+/)) {
+                when = substr($0, 1, RLENGTH); cmd = substr($0, RLENGTH + 1)
+                ours = (cmd ~ /^(([^ \t\047]*\/)?rscode-restore|\047([^\047]*\/)?rscode-restore\047)[ \t]+--snapshot[ \t]*$/)
+            }
+            if (op == "get") { if (ours) { print cmd; exit } }
+            else if (!ours) print
+            else if (op == "put" && !put++) print when ENVIRON["RSCODE_RESTORE_CMD"]
+        }
+        END { if (op == "put" && !put) print "* * * * * " ENVIRON["RSCODE_RESTORE_CMD"] }'
+}
+
+_cron_write() { #put|cut [COMMAND] -> 2: there was nothing to change
+    _cron_write__n="$(_cron_edit "${@}"; printf "x")"
+    [ X"${_cron_write__n%x}" = X"${_cron_read__tab}" ] && return 2
+    printf "%s" "${_cron_write__n%x}" | crontab - || { _err "crontab did not take the change"; return 1; }
+}
+
+_cron() {
+    _cron__p="$(_self)" || return 1
+    _cron_read || return 1
+    #a % is a newline to cron, and a space ends the command
+    case "${_cron__p}" in
+        *\'*) _err "cron cannot be given a path with a quote in it: ${_cron__p}"; return 1 ;;
+        *[!A-Za-z0-9_./@:+,-]*) _cron__p="'$(printf "%s" "${_cron__p}" | sed -e 's:%:\\%:g')'" ;;
+    esac
+    _cron_write put "${_cron__p} --snapshot"
+    case "${?}" in
+        0) printf "%s\\n" "in your crontab, every minute: ${_cron__p} --snapshot" ;;
+        2) printf "%s\\n" "rscode-restore is already in your crontab, nothing to do" ;;
+        *) return 1 ;;
+    esac
+}
+
+_no_cron() {
+    command -v crontab >/dev/null 2>&1 || return 0
+    _cron_read || return 1
+    _cron_write cut
+    case "${?}" in
+        0) printf "%s\\n" "removed from your crontab, the history stays in ${_rr_state}" ;;
+        2) printf "%s\\n" "rscode-restore is not in your crontab, nothing to do" ;;
+        *) return 1 ;;
+    esac
+}
+
+_trigger() { #1: snapshots are not being taken, and what to do about it on stdout
+    _cron_read 2>/dev/null || { printf "%s" "Your crontab cannot be read, see crontab -l"; return 1; }
+    _trigger__c="$(_cron_edit get)"
+    [ -n "${_trigger__c}" ] || { printf "%s" "Turn them on with: rscode-restore --cron"; return 1; }
+    _trigger__c="$(printf "%s" "${_trigger__c}" | \
+        sed -e 's:[ 	]*--snapshot[ 	]*$::' -e "s:^'\\(.*\\)'\$:\\1:" -e 's:\\%:%:g')"
+    [ -x "${_trigger__c}" ] || { \
+        printf "%s" "Your crontab calls ${_trigger__c}, which is not there. Fix it with: rscode-restore --cron"; return 1; }
+    for _trigger__p in "${RSCODE_RESTORE_PROC}"/[0-9]*; do
+        { read -r _trigger__n < "${_trigger__p}/comm"; } 2>/dev/null || continue
+        case "${_trigger__n}" in cron|crond) return 0 ;; esac
+    done
+    printf "%s" "The cron daemon is not running. Start it with: sudo service cron start"
+    return 1
+}
+
+_status() {
+    _status__r="0"
+    if _status__w="$(_trigger)"; then
+        printf "%s\\n" "snapshots: on, cron runs $(_cron_read && _cron_edit get)"
+    else
+        printf "%s\\n" "snapshots: OFF. ${_status__w}"
+        _status__r="1"
+    fi
+
+    _live
+    [ -n "${_live__keys}" ] || printf "%s\\n" "RSCode: not running"
+    for _status__k in ${_live__keys}; do
+        printf "%s\\n" "RSCode: running, pid $(_live_field "${_status__k}" pid), data in $(_live_field "${_status__k}" data)"
+        _resolve "$(_live_field "${_status__k}" data)" "$(_live_ids "${_status__k}")"
+        printf "%s\\n" "${_resolve__body}" | awk -F "\\t" '
+            $1 == "open" { print "    " $2 } $1 == "lost" { print "    (unknown folder, id " $2 ")" }'
+        case "${_resolve__body}" in *"open${_rr_tab}"*) ;; *) continue ;; esac
+        if [ ! -f "${_rr_sessions}/${_status__k}" ]; then
+            printf "%s\\n" "last snapshot: none of this run yet"
+            continue
+        fi
+        _status__t="$(stat -c %Y "${_rr_sessions}/${_status__k}")"
+        printf "%s\\n" "last snapshot: $(_when "${_status__t}")"
+        if [ "$(($(date +%s) - ${_status__t}))" -gt "${_rr_stale}" ]; then
+            printf "%s\\n" "    LATE. Run rscode-restore --snapshot to see what it says"
+            _status__r="1"
+        fi
+    done
+    _status__l="$(_launcher 2>&1)"
+    printf "%s\\n" "launcher: ${_status__l}" "history: ${_rr_state}"
+    [ -f "${_rr_state}/log" ] && printf "%s\\n" "last in the log: $(tail -n 1 "${_rr_state}/log")"
+    return "${_status__r}"
+}
+
+_do="restore"; _dry=""; _from=""
+while [ "${#}" -gt "0" ]; do
+    case "${1}" in
+        -h|--help)    _usage; exit 0 ;;
+        -n|--dry-run) _dry="1" ;;
+        -f|--from)    [ -n "${2}" ] || _die "option '${1}' requires a snapshot, see rscode-restore --list"
+                      _from="${2}"; shift ;;
+        --from=?*)    _from="${1#--from=}" ;;
+        -l|--list)    _do="list" ;;
+        -s|--status)  _do="status" ;;
+        --snapshot)   _do="snapshot" ;;
+        --cron)       _do="cron" ;;
+        --no-cron)    _do="no_cron" ;;
+        *)            _err "unrecognized option '${1}'"; _usage >&2; exit 1 ;;
+    esac
+    shift
+done
+
+case "${_do}" in
+    restore) _restore "${_dry}" "${_from}" ;;
+    *)       "_${_do}" ;;
+esac
