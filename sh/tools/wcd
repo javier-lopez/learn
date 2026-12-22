@@ -317,8 +317,22 @@ _wcd_self() { #the absolute path of this file, whatever it has been called
 #run would do
 _WCD_CRON_KEY="wcd --update"
 
-_wcd_cron_has() { #does the crontab already call us
-    crontab -l 2>/dev/null | awk -v s="${_WCD_CRON_KEY}" \
+_wcd_cron_read() { #_wcd_cr__tab, whole. 1: it is there and could not be read
+    #having no crontab and failing to read it are the same exit status and the
+    #same empty listing, and only the first may be written over: what tells them
+    #apart is what crontab says. The x keeps the newlines at the end, which $()
+    #would drop
+    _wcd_cr__tab="$(crontab -l 2>/dev/null && printf "x")" && { \
+        _wcd_cr__tab="${_wcd_cr__tab%x}"; return 0; }
+    _wcd_cr__tab=""
+    _wcd_cr__e="$(LC_ALL=C crontab -l 2>&1 >/dev/null)"
+    case "${_wcd_cr__e}" in *"no crontab for"*) return 0 ;; esac
+    printf "%s\n" "cannot read your crontab, leaving it alone: ${_wcd_cr__e}" >&2
+    return 1
+}
+
+_wcd_cron_has() { #does the crontab just read already call us
+    printf "%s" "${_wcd_cr__tab}" | awk -v s="${_WCD_CRON_KEY}" \
         'index($0, s) { f = 1 } END { exit !f }'
 }
 
@@ -330,36 +344,22 @@ _wcd_cron_install() {
         printf "%s\n" "wcd is not on the PATH, cron could not find it either" >&2
         return 1; }
 
+    _wcd_cron_read || return 1
     if _wcd_cron_has; then
         printf "%s\n" "wcd is already in your crontab, nothing to do"
         return 0
     fi
 
-    #read the crontab before writing it. An empty listing that FAILED is not
-    #the same as an empty crontab: the first can mean the daemon is unhappy or
-    #that this user may not read it, and piping that into "crontab -" would
-    #replace whatever is really there with one line. Only the second is safe
-    _wcd_ci__cur="$(crontab -l 2>/dev/null)"; _wcd_ci__st="${?}"
-    if [ "${_wcd_ci__st}" -ne 0 ] && [ -n "${_wcd_ci__cur}" ]; then
-        printf "%s\n" "cannot read your crontab, refusing to rewrite it" >&2
-        return 1
-    fi
-
-    { [ -n "${_wcd_ci__cur}" ] && printf "%s\n" "${_wcd_ci__cur}"
+    { printf "%s" "${_wcd_cr__tab}"
       printf "%s\n" "0 23 * * * ${_wcd_ci__self} --update"; } | crontab - || return 1
     printf "%s\n" "added to your crontab: 0 23 * * * ${_wcd_ci__self} --update"
 }
 
 _wcd_cron_remove() { #take our line out, and only ours
     command -v crontab >/dev/null 2>&1 || return 0
+    _wcd_cron_read || return 1
     _wcd_cron_has || return 0
-    #the same rule as installing: a listing that FAILED is not an empty
-    #crontab, and piping that into "crontab -" replaces what is really there
-    _wcd_cr__cur="$(crontab -l 2>/dev/null)"; _wcd_cr__st="${?}"
-    [ "${_wcd_cr__st}" -eq 0 ] || { \
-        printf "%s\n" "cannot read your crontab, refusing to rewrite it" >&2
-        return 1; }
-    printf "%s\n" "${_wcd_cr__cur}" | \
+    printf "%s" "${_wcd_cr__tab}" | \
         awk -v s="${_WCD_CRON_KEY}" '!index($0, s)' | crontab - || return 1
     printf "%s\n" "removed from your crontab: ${_WCD_CRON_KEY}"
 }
@@ -368,6 +368,8 @@ _wcd_cron_suggest() { #at most once, and never from cron itself
     [ -t 1 ] || return 0
     _wcd_cs__q="$(_wcd_home)/.nocron"
     [ -f "${_wcd_cs__q}" ] && return 0
+    #one that cannot be read may have the line already: say nothing this time
+    _wcd_cron_read 2>/dev/null || return 0
     _wcd_cron_has && return 0
     printf "%s\n" "suggested once on $(date +%Y-%m-%d)" > "${_wcd_cs__q}"
     printf "%s\n" "" \
@@ -430,11 +432,12 @@ case "${1:-}" in
     --no-cron)       #"no cron" means no cron: the line goes as well as the
                      #offer to add one. This is what the bundle's remove hook
                      #calls when the repository is about to stop existing
-                     _wcd_cron_remove
+                     _wcd_cron_remove; _wcd_nc__st="${?}"
                      mkdir -p "$(_wcd_home)" 2>/dev/null
                      printf "%s\n" "declined on $(date +%Y-%m-%d)" \
                          > "$(_wcd_home)/.nocron"
-                     printf "%s\n" "will not bring up cron again" ;;
+                     printf "%s\n" "will not bring up cron again"
+                     [ "${_wcd_nc__st}" -eq 0 ] ;;
     --update)        if [ X"${LOGNAME:-}" = X"root" ]; then _wcd_meta
                      else _wcd_scan && _wcd_cron_suggest; fi ;;
     -)               #before -*), which would otherwise read it as an option
