@@ -544,9 +544,17 @@ _encode64() { #encode a base64 string
 
 _ensurecron() { #adds cron job, returns 1 on error
     [ -z "${1}" ] && return 1
-    _ensurecron__exist="$(crontab -l 2>/dev/null | awk -v p="${1}" '{ if ($0 == p) {print p}}')"
+    #no crontab yet and one that cannot be read fail alike, only the message
+    #tells them apart, and only the first may be written over
+    _ensurecron__tab="$(crontab -l 2>/dev/null && printf "x")" || \
+        case "$(LC_ALL=C crontab -l 2>&1 >/dev/null)" in
+            *"no crontab for"*) _ensurecron__tab="" ;;
+            *) return 1 ;;
+        esac
+    _ensurecron__tab="${_ensurecron__tab%x}" #it kept the last newlines
+    _ensurecron__exist="$(printf "%s" "${_ensurecron__tab}" | awk -v p="${1}" '{ if ($0 == p) {print p}}')"
     [ -n "${_ensurecron__exist}" ] && return 0
-    ( crontab -l 2>/dev/null; printf "%s\\n" "${1}" ) | crontab -
+    printf "%s%s\\n" "${_ensurecron__tab}" "${1}" | crontab -
 }
 #==================================================== Example ====
 #_ensurecron "* * * * * /path/task"
@@ -1061,7 +1069,13 @@ _realpath() {
 
 _rmcron() { #remove cron jobs, returns 1 on failure
     [ -z "${1}" ] && return 1
-    crontab -l | grep -v "${1}" | crontab
+    #no crontab is nothing to remove; one that cannot be read is not an empty one
+    _rmcron__tab="$(crontab -l 2>/dev/null && printf "x")" || \
+        case "$(LC_ALL=C crontab -l 2>&1 >/dev/null)" in
+            *"no crontab for"*) return 0 ;;
+            *) return 1 ;;
+        esac
+    printf "%s" "${_rmcron__tab%x}" | grep -v "${1}" | crontab -
 }
 #==================================================== Example ====
 #_rmcron "pattern"

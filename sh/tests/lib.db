@@ -171,11 +171,24 @@ test X"$(_encode64 "hello" "world")" = X"aGVsbG8Kd29ybGQK"
 
 @begin{_ensurecron}
 _ensurecron; test X"${?}" = X"1" #test it return correct value on error
+#against a crontab that is a file in this sandbox, never the one of whoever runs this
+mkdir fakebin
+printf "%s\n" '#!/bin/sh' 'D="$(dirname "$0")/.."; F="$D/fake.crontab"' '[ -f "$D/sick" ] && [ "$1" = "-l" ] && { echo "crontab: cannot open" >&2; exit 1; }' 'case "$1" in -l) [ -f "$F" ] || { echo "no crontab for me" >&2; exit 1; }; cat "$F" ;; -) : > "$D/written"; cat > "$F" ;; *) exit 2 ;; esac' > fakebin/crontab
+chmod +x fakebin/crontab
+PATH="$(pwd)/fakebin:${PATH}"; export PATH
 _ensurecron "0 21 * * * /test_lib.db"
-test X"$(crontab -l | grep test_lib.db)" = X"0 21 * * * /test_lib.db"
+test X"$(cat fake.crontab)" = X"0 21 * * * /test_lib.db"
 _ensurecron "0 21 * * * /test_lib.db"
-test X"$(crontab -l | grep test_lib.db | wc -l )" = X"1"
-crontab -l | grep -v test_lib.db | crontab
+test X"$(cat fake.crontab)" = X"0 21 * * * /test_lib.db"
+printf "%s\n" "PATH=/usr/bin" "" '0 7 * * * date +\%F' "" > theirs
+cp theirs fake.crontab
+_ensurecron "0 21 * * * /test_lib.db"
+{ cat theirs; printf "%s\n" "0 21 * * * /test_lib.db"; } | cmp - fake.crontab
+#one that cannot be read is not an empty one
+cp theirs fake.crontab; rm written; : > sick
+_ensurecron "0 21 * * * /test_lib.db"; test X"${?}" = X"1"
+test ! -e written
+cmp theirs fake.crontab
 @end
 
 @begin{_false}
@@ -411,10 +424,23 @@ test X"$(_realpath /usr/local/bin/test)" = X"/usr/local/bin/test"
 
 @begin{_rmcron}
 _rmcron; test X"${?}" = X"1"
-(crontab -l; printf "%s\\n" "0 21 * * * /test_lib.db" ) | crontab -
-test X"$(crontab -l | grep test_lib.db)" = X"0 21 * * * /test_lib.db"
+#against a crontab that is a file in this sandbox, never the one of whoever runs this
+mkdir fakebin
+printf "%s\n" '#!/bin/sh' 'D="$(dirname "$0")/.."; F="$D/fake.crontab"' '[ -f "$D/sick" ] && [ "$1" = "-l" ] && { echo "crontab: cannot open" >&2; exit 1; }' 'case "$1" in -l) [ -f "$F" ] || { echo "no crontab for me" >&2; exit 1; }; cat "$F" ;; -) : > "$D/written"; cat > "$F" ;; *) exit 2 ;; esac' > fakebin/crontab
+chmod +x fakebin/crontab
+PATH="$(pwd)/fakebin:${PATH}"; export PATH
+#with no crontab there is nothing to remove, and none is made
 _rmcron "test_lib.db"
-(crontab -l | grep test_lib.db); test X"${?}" = X"1"
+test ! -e fake.crontab
+printf "%s\n" "PATH=/usr/bin" "" '0 7 * * * date +\%F' "" > theirs
+{ printf "%s\n" "0 21 * * * /test_lib.db"; cat theirs; } > fake.crontab
+_rmcron "test_lib.db"
+cmp theirs fake.crontab
+#one that cannot be read is left alone, not emptied
+rm written; : > sick
+_rmcron "test_lib.db"; test X"${?}" = X"1"
+test ! -e written
+cmp theirs fake.crontab
 @end
 
 @begin{_seq}

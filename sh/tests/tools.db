@@ -1031,7 +1031,7 @@ test X"$(wcd --prune-aliases)" = X"every alias still points at a directory, noth
 #under test rewrites a real user's crontab, and a test that needed the real one
 #to prove it would be the last test anyone ran here
 mkdir -p fakebin
-printf "%s\n" '#!/bin/sh' 'F="$(dirname "$0")/../fake.crontab"' 'case "$1" in -l) [ -f "$F" ] || exit 1; cat "$F" ;; -) cat > "$F" ;; *) exit 2 ;; esac' > fakebin/crontab
+printf "%s\n" '#!/bin/sh' 'D="$(dirname "$0")/.."; F="$D/fake.crontab"' '[ -f "$D/sick" ] && [ "$1" = "-l" ] && { echo "crontab: cannot open" >&2; exit 1; }' 'case "$1" in -l) [ -f "$F" ] || { echo "no crontab for me" >&2; exit 1; }; cat "$F" ;; -) : > "$D/written"; cat > "$F" ;; *) exit 2 ;; esac' > fakebin/crontab
 chmod +x fakebin/crontab
 PATH="$(pwd)/fakebin:${PATH}"; export PATH
 printf "%s\n" "0 7 * * * /usr/bin/something-of-the-users" > fake.crontab
@@ -1041,6 +1041,26 @@ test X"$(wcd --cron)" = X"wcd is already in your crontab, nothing to do"
 wcd --no-cron >/dev/null; test X"$(grep -c 'wcd --update' fake.crontab)" = X"0"
 test X"$(grep -c 'something-of-the-users' fake.crontab)"                 = X"1"
 test -f "${WCDHOME}/.nocron"
+#a user with no crontab yet gets one, and lines already there stay as they are,
+#the blank one at the end included
+rm fake.crontab
+wcd --no-cron >/dev/null; test ! -e fake.crontab
+wcd --cron >/dev/null; test X"$(wc -l < fake.crontab)"                   = X"1"
+grep -x '0 23 \* \* \* .*wcd --update' fake.crontab >/dev/null
+printf "%s\n" "PATH=/usr/bin" "" '0 7 * * * date +\%F  >> /tmp/x' "" > theirs
+cp theirs fake.crontab
+wcd --cron >/dev/null; sed -e '$d' fake.crontab | cmp - theirs
+wcd --no-cron >/dev/null; cmp fake.crontab theirs
+#a crontab that cannot be read fails with the same status as one that is not
+#there, and prints as little: it is refused, both ways, and never written
+rm written; : > sick
+wcd --cron >/dev/null 2>err; test X"${?}"                                = X"1"
+grep "cannot read your crontab" err >/dev/null
+wcd --no-cron >/dev/null 2>err; test X"${?}"                             = X"1"
+grep "cannot read your crontab" err >/dev/null
+test ! -e written
+cmp fake.crontab theirs
+rm sick
 #and the half that matters, the one that is sourced. It needs a shell whose "."
 #passes arguments through and this runner is /bin/sh, which is dash here, so it
 #is asked for by name and the rest is skipped where there is none
