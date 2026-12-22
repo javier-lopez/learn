@@ -1354,13 +1354,13 @@ _uploadimg() { #upload images, return url on success, 1 otherwise
             case "${_upload_img__param}" in
                 *.jpg|*.JPG|*.jpeg|*.png|*.PNG)
                     if command -v "xclip" >/dev/null 2>&1; then
-                        curl -s -F "image=@${_upload_img__param}"                   \
+                        curl --connect-timeout 10 --speed-limit 1 --speed-time 30 -s -F "image=@${_upload_img__param}"                   \
                             -F "key=486690f872c678126a2c09a9e196ce1b"          \
                             http://imgur.com/api/upload.xml |                  \
                             egrep -o "<original_image>(.)*</original_image>" | \
                             egrep -o "http://i.imgur.com/[^<]*" | xclip -selection clipboard; xclip -o -selection clipboard
                     else
-                        curl -s -F "image=@${_upload_img__param}"                   \
+                        curl --connect-timeout 10 --speed-limit 1 --speed-time 30 -s -F "image=@${_upload_img__param}"                   \
                             -F "key=486690f872c678126a2c09a9e196ce1b"          \
                             http://imgur.com/api/upload.xml |                  \
                             egrep -o "<original_image>(.)*</original_image>" | \
@@ -1395,8 +1395,8 @@ _update() {
     _u__url="https://raw.githubusercontent.com/minos-org/minos-static/master/${progname}"
     _u__tmpfile="/tmp/${progname}.${$}.update"
 
-    _u__error_msg="$(wget -q -O- --no-check-certificate "${_u__url}" \
-        > "${_u__tmpfile}" 2>&1   || curl -s "${_u__url}"  \
+    _u__error_msg="$(wget -q -t 3 -T 10 -O- --no-check-certificate "${_u__url}" \
+        > "${_u__tmpfile}" 2>&1   || curl --connect-timeout 10 --max-time 60 -s "${_u__url}"  \
         > "${_u__tmpfile}" 2>&1)" || { printf "%s\\n%s\\n" \
         "ERROR: Failed to fetch update, please try later or update manually" \
         "${_u__error_msg}" >&2; return 1; }

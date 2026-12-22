@@ -7,9 +7,11 @@
 
 #TODO 27-02-2015 08:23 >> try to match CHECKSUMS without downloading files (Content-MD5, md5sum.txt, etc)
 
-VERSION="2026.09.12-23:15"
+VERSION="2026.12.16-21:17"
 
-#Search engines come and go. google and ftplike were here until 2026: google
+#Search engines come and go, so each is asked in turn and one that is silent,
+#refuses, errs or knows nothing leaves its turn to the next: a search fails when
+#every one of them has failed. google and ftplike were here until 2026: google
 #serves results to javascript now and answers a plain client with a page that
 #has no links in it, ftplike still responds and indexes nothing. Neither is
 #coming back, and an engine that cannot answer is not worth the request.
@@ -22,13 +24,19 @@ VERSION="2026.09.12-23:15"
 #
 #That is the part meant to outlive the list above: when the last built-in
 #engine dies, a working one is a line in your rc file, not a new release
-SEARCH_ENGINES="brave mmnt"
+SEARCH_ENGINES="brave duckduckgo freebsd"
 CHECKSUMS="md5 sha1 sha256 sha512"
 
 #a user agent from this decade. "Mozilla/5.0" alone is a bot signature now
 WGET_FINDER_UA="${WGET_FINDER_UA:-Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0}"
 #an engine that has stopped answering should cost seconds, not minutes
 WGET_FINDER_TIMEOUT="${WGET_FINDER_TIMEOUT:-10}"
+#nor a download: wget alone waits 15 minutes on a silent host, 20 times over.
+#These go before the user's own options, so a -T or a -t given by hand wins
+LIMITS="-t 3 -T ${WGET_FINDER_TIMEOUT}"
+#an engine can hand out dozens of links to hosts long gone. After this many
+#seconds no other link of the same engine is tried and the next one is asked
+WGET_FINDER_PATIENCE="${WGET_FINDER_PATIENCE:-30}"
 
 _engine_names() { #built in, then whatever the environment added
     printf "%s\\n" ${SEARCH_ENGINES}
@@ -62,6 +70,11 @@ _usage() {
     printf "%s\\n" "  -h, --help             show this and wget help message and exit"
     printf "%s\\n" "-----------------------------------------------------------------"
     exec wget "${@}"
+}
+
+_die() {
+    printf "%s\\n" "${*}" >&2
+    exit 1
 }
 
 _basename() {
@@ -203,6 +216,26 @@ _get_links() {
             _links_filter "brave.com" | _shuf | _uniq
     }
 
+    _get_links_duckduckgo() {
+        #the page without javascript. Every result is a redirect of their own
+        #with the real url percent encoded in it
+        _fetch "https://html.duckduckgo.com/html/?q=${1}" |
+            awk '{ n = split($0, part, "uddg=")
+                   for (i = 2; i <= n; i++) { sub(/["&].*$/, "", part[i]); print part[i] } }' |
+            sed -e 's/%3A/:/g' -e 's/%2F/\//g' -e 's/%3F/?/g' -e 's/%23/#/g' \
+                -e 's/%2D/-/g' -e 's/%2E/./g' -e 's/%5F/_/g' -e 's/%7E/~/g' |
+            _links_filter "duckduckgo.com" | _shuf | _uniq
+    }
+
+    _get_links_freebsd() {
+        #not a search: the cache of every source the freebsd ports are built
+        #from, old ones too, all in one directory under their own names
+        _get_links_freebsd__dir="http://distcache.freebsd.org/ports-distfiles/"
+        wget -q --spider -U "${WGET_FINDER_UA}" -t 1 -T "${WGET_FINDER_TIMEOUT}" \
+            "${_get_links_freebsd__dir}${1}" >/dev/null 2>&1 && \
+            printf "%s\\n" "${_get_links_freebsd__dir}"
+    }
+
     _get_links_custom() {
         #a user defined engine: its url template with %s replaced by the file
         _get_links_custom__url="$(_engine_url "${1}")" || return 1
@@ -215,21 +248,10 @@ _get_links() {
             _links_filter "${_get_links_custom__host}"
     }
 
-
-
-
-    _get_links_mmnt() {
-        _get_links_mmnt__query="int/get?st=${1}&cn=&in=f"
-         _fetch "http://www.mmnt.ru/${_get_links_mmnt__query}" | \
-             awk 'match($0,/(http|https|ftp):\/\/.* target/) {print substr($0,RSTART,RLENGTH)}' | \
-             awk '{gsub(/" target/,""); print;}' | \
-             awk -F'/[^/]*$' '{print $1"/"}' | _shuf | _uniq
-    }
-
     case "${1}" in
-        brave|mmnt) _get_links_"${1}" "${2}"                     ;;
+        brave|duckduckgo|freebsd) _get_links_"${1}" "${2}" ;;
         *) _engine_url "${1}" >/dev/null || return 1
-           _get_links_custom "${1}" "${2}" | _shuf | _uniq       ;;
+           _get_links_custom "${1}" "${2}" | _shuf | _uniq ;;
     esac
 }
 
@@ -255,6 +277,7 @@ _wget_finder() {
         _wget_finder__archive="${_wget_finder__archives%%/*}"
         _wget_finder__file="${_wget_finder__archive%:*}"
         _wget_finder__checksum="${_wget_finder__archive#*:}"
+        _wget_finder__dir="${TMPDIR:-/tmp}/${PROGNAME}.${_wget_finder__file}"
         _wget_finder__checktype="$(_checksum_type "${_wget_finder__checksum}")"
 
         if [ -z "${_wget_finder__checktype}" ]; then
@@ -266,10 +289,10 @@ _wget_finder() {
         fi
 
         if [ -z "${only_links}" ] && \
-           [ -f "/tmp/${PROGNAME}.${_wget_finder__file}/${_wget_finder__file}" ]; then
-            if [ X"$(_checksum "${_wget_finder__checktype}" "/tmp/${PROGNAME}.${_wget_finder__file}/${_wget_finder__file}")" = \
+           [ -f "${_wget_finder__dir}/${_wget_finder__file}" ]; then
+            if [ X"$(_checksum "${_wget_finder__checktype}" "${_wget_finder__dir}/${_wget_finder__file}")" = \
                  X"${_wget_finder__checksum}" ]; then
-                _cat /tmp/"${PROGNAME}.${_wget_finder__file}/${_wget_finder__file}"
+                _cat "${_wget_finder__dir}/${_wget_finder__file}"
                 _drop_current_archive; continue
             fi
         fi
@@ -301,24 +324,31 @@ _wget_finder() {
                 _drop_current_engine; continue
             fi
 
-            [ -d /tmp/"${PROGNAME}.${_wget_finder__file}" ] || mkdir /tmp/"${PROGNAME}.${_wget_finder__file}"
+            [ -d "${_wget_finder__dir}" ] || mkdir "${_wget_finder__dir}"
+            _wget_finder__until="$(($(date +%s) + ${WGET_FINDER_PATIENCE}))"
             for _wget_finder__link in ${_wget_finder__links}; do
-                rm -rf "/tmp/${PROGNAME}.${_wget_finder__file}/${_wget_finder__file}"
+                [ "$(date +%s)" -lt "${_wget_finder__until}" ] || break
+                rm -rf "${_wget_finder__dir}/${_wget_finder__file}"
                 case "${_wget_finder__link}" in
                     https:*) cert_option="--no-check-certificate" ;;
                         *)   cert_option="" ;;
                 esac
                 wget -q ${cert_option} ${extra_args} -t1 -T3 \
                     "${_wget_finder__link}${_wget_finder__file}" \
-                     -O "/tmp/${PROGNAME}.${_wget_finder__file}/${_wget_finder__file}"
-                [ X"$(_checksum "${_wget_finder__checktype}" "/tmp/${PROGNAME}.${_wget_finder__file}/${_wget_finder__file}")" = \
+                     -O "${_wget_finder__dir}/${_wget_finder__file}"
+                [ X"$(_checksum "${_wget_finder__checktype}" "${_wget_finder__dir}/${_wget_finder__file}")" = \
                   X"${_wget_finder__checksum}" ] && {
                     _wget_finder__found="1"
-                    _cat /tmp/"${PROGNAME}.${_wget_finder__file}/${_wget_finder__file}"; break 2; }
+                    _cat "${_wget_finder__dir}/${_wget_finder__file}"; break 2; }
             done
             _drop_current_engine
         done
-        [ "${_wget_finder__found}" ] || _wget_finder__status="1"
+        if [ -z "${_wget_finder__found}" ]; then
+            [ "${only_links}" ] && [ "${search_engine}" ] && _wget_finder__asked="${search_engine}" || \
+                _wget_finder__asked="$(_engine_names | tr '\n' ' ')"
+            printf "%s\\n" "'${_wget_finder__file}': no engine found it (${_wget_finder__asked% })" >&2
+            _wget_finder__status="1"
+        fi
         _drop_current_archive
     done
     [ "${_wget_finder__status}" ] && return "${_wget_finder__status}" || return 0
@@ -380,7 +410,7 @@ _update() { #replace this file with the one in the repo, when that one is newer
     #the rename is atomic because it never crosses a filesystem. The
     #certificate is checked and curl is told to fail on a 404 instead of
     #handing over the error page. stderr is left alone so you read why it failed
-    _u__new="$(wget -q -O- "${_u__url}" || curl -fsS "${_u__url}")" || { \
+    _u__new="$(wget -q -t 3 -T 10 -O- "${_u__url}" || curl --connect-timeout 10 --max-time 60 -fsS "${_u__url}")" || { \
         printf "%s\\n" \
         "ERROR: Failed to fetch update, please try later or update manually" >&2
         return 1; }
@@ -456,7 +486,7 @@ for arg in "${@}"; do #parse options
             fi
             ;;
         --clean-cache)
-            rm -rf "/tmp/${PROGNAME}".* && [ -z "${quiet}" ] && \
+            rm -rf "${TMPDIR:-/tmp}/${PROGNAME}".* && [ -z "${quiet}" ] && \
                 printf "%s\\n" "Cache cleared successfully"
             exit "${?}"
             ;;
@@ -473,7 +503,17 @@ for arg in "${@}"; do #parse options
         --list-search-engine) _engine_names; exit 0; ;;
         --list-checksum) printf "%s\\n" "${CHECKSUMS}" | tr ' ' '\n'; exit 0; ;;
         --list-links) only_links="1"; shift ;;
-        -O)  shift; output="${1}"; shift; global_output="1" ;;
+        -O)
+            if [ "${#}" -gt "1" ]; then
+                case "${2}" in
+                    '-') : ;; #special stdout character
+                     -*) _die "Option '${arg}' requires a parameter" ;;
+                esac
+                shift; output="${1}"; shift; global_output="1"
+            else
+                _die "Option '${arg}' requires a parameter"
+            fi
+            ;;
         -O*) output="${1#-O}"; shift; global_output="1"     ;;
         *)  [ "${arg}" != "${1}" ] && continue
             archive="$(printf "%s" "${1}" | awk '!/\/\// {if ($0 ~ ":" ) print }')"
@@ -490,7 +530,7 @@ done
 if [ -z "${archives}" ]; then
     if [ -n "${output}" ]; then
         if [ -n "${user_checksum}" ]; then
-            wget -O "${output}" ${extra_args} || exit "${?}"
+            wget ${LIMITS} -O "${output}" ${extra_args} || exit "${?}"
             output_checksum="$(_checksum "$(_checksum_type "${user_checksum}")" "${output}")"
             if test X"${output_checksum}" != X"${user_checksum}"; then
                 printf "%s\\n" "'${output}' => '${output_checksum}' doesn't match '${user_checksum}' checksum"
@@ -498,10 +538,10 @@ if [ -z "${archives}" ]; then
             fi
             exit
         else
-            exec wget -O "${output}" ${extra_args}
+            exec wget ${LIMITS} -O "${output}" ${extra_args}
         fi
     else
-        exec wget ${extra_args}
+        exec wget ${LIMITS} ${extra_args}
     fi
 fi
 

@@ -6,7 +6,7 @@
 #-----BEGIN CERTIFICATE-----
 #...
 
-VERSION="2026.09.12-23:15"
+VERSION="2026.12.16-22:48"
 
 PROGNAME="$(expr "${0}" : '.*/\([^/]*\)')"
 
@@ -22,9 +22,46 @@ _die() {
     _usage >&2; exit 1
 }
 
+_s_client() { #$1 host:port, anything else is another option for openssl
+    #openssl waits for a silent host for ever and macos has no timeout(1), so
+    #the clock is a sleep: openssl stops it as soon as it is done, and when it
+    #runs to its end it is openssl that gets stopped. Both are waited for, so
+    #nothing is left running
+    sleep 10 >/dev/null 2>&1 &
+    _s_client__clock="${!}"
+    (
+        openssl s_client -connect "${@}" </dev/null 2>/dev/null &
+        trap "kill ${!}; wait ${!}; exit" TERM
+        wait "${!}"
+        kill "${_s_client__clock}"
+    ) 2>/dev/null &
+    _s_client__call="${!}"
+    trap 'kill "${_s_client__clock}" "${_s_client__call}" 2>/dev/null; exit 130' HUP INT TERM
+
+    _s_client__status="0"
+    if wait "${_s_client__clock}" 2>/dev/null; then
+        kill "${_s_client__call}" 2>/dev/null
+        _s_client__status="1"
+    fi
+    wait "${_s_client__call}" 2>/dev/null
+    return "${_s_client__status}"
+}
+
 _ssl_get_cert() {
-    openssl s_client -connect "${1}:${2:-443}" -showcerts 2>/dev/null </dev/null | \
-        sed -n '/^-----BEGIN CERT/,/^-----END CERT/p'
+    _ssl_get_cert__answer="$(_s_client "${1}:${2:-443}" -showcerts)" || {
+        printf "%s\\n" "${1}: no answer in 10 seconds" >&2
+        return 1
+    }
+    #openssl answers even when there was nothing to answer with: an unknown
+    #host, a refused call or a port that does not speak tls end in its output
+    #all the same, and what tells them apart is that no certificate is in it
+    _ssl_get_cert__certs="$(printf "%s\\n" "${_ssl_get_cert__answer}" | \
+        sed -n '/^-----BEGIN CERT/,/^-----END CERT/p')"
+    [ -n "${_ssl_get_cert__certs}" ] || {
+        printf "%s\\n" "${1}:${2:-443}: no certificate, the host is unknown, refused the call or does not speak tls" >&2
+        return 1
+    }
+    printf "%s\\n" "${_ssl_get_cert__certs}"
 }
 
 _update() { #replace this file with the one in the repo, when that one is newer
@@ -69,7 +106,7 @@ _update() { #replace this file with the one in the repo, when that one is newer
     #the rename is atomic because it never crosses a filesystem. The
     #certificate is checked and curl is told to fail on a 404 instead of
     #handing over the error page. stderr is left alone so you read why it failed
-    _u__new="$(wget -q -O- "${_u__url}" || curl -fsS "${_u__url}")" || { \
+    _u__new="$(wget -q -t 3 -T 10 -O- "${_u__url}" || curl --connect-timeout 10 --max-time 60 -fsS "${_u__url}")" || { \
         printf "%s\\n" \
         "ERROR: Failed to fetch update, please try later or update manually" >&2
         return 1; }

@@ -600,6 +600,12 @@ test X"$(printf "hello"; _unprintf "hello ")" = X"hello$(printf "\r       \r")"
 _uploadimg;         test X"${?}" = X"1"
 _uploadimg foo;     test X"${?}" = X"1"
 _uploadimg foo.png; test X"${?}" = X"1"
+#an upload has no known size: the limit is on silence, not on the whole
+mkdir fake; : > foo.png
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${*}" >> "${0%/*}/words"' 'exit 28' > fake/curl
+chmod +x fake/curl
+(PATH="${PWD}/fake:${PATH}"; _uploadimg foo.png) >/dev/null 2>&1; :
+test X"$(grep -c -e '^--connect-timeout 10 --speed-limit 1 --speed-time 30 ' fake/words)" = X"1"
 @end
 
 @begin{_user}

@@ -2,7 +2,7 @@
 #description: cli utility for elastix
 #usage: elastix-cli [options] type args..
 
-VERSION="2026.09.12-23:15"
+VERSION="2026.12.16-22:59"
 
 PROGNAME="$(expr "${0}" : '.*/\([^/]*\)')"
 
@@ -288,16 +288,16 @@ _trunk() {
         for (( i = 0 ; i < ${#elastix_ssh_host_array[@]} ; i=$i+1 ));
         do
             remote_db=""
-            remote_db="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "mysqldump -p${elastix_mysql_passwd_array[${i}]} asterisk --extended=FALSE")"
+            remote_db="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "mysqldump -p${elastix_mysql_passwd_array[${i}]} asterisk --extended=FALSE")"
 
             if $(printf "%s\\n" "${remote_db}" | grep "${elastix_format_host}" | grep "host" >/dev/null); then
                 id="$(printf "%s\\n" "${remote_db}" | grep "${elastix_format_host}" | grep "host" | cut -f1 -d"," | cut -f2 -d"(" | tr -d "'")"
                [ -z "${id}" ] && _die "internal error: id column wasn't found on asterisk database, the elastix system may be broken"
 
-                trunk_name="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"SELECT data FROM sip WHERE id=\\\"${id}\\\" AND flags=\"2\";\"")"
+                trunk_name="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"SELECT data FROM sip WHERE id=\\\"${id}\\\" AND flags=\"2\";\"")"
                 [ -z "${trunk_name}" ] && _die "internal error: data column wasn't found on asterisk database, the elastix system may be broken"
 
-                trunk_id="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"SELECT trunkid FROM trunks WHERE name=\\\"${trunk_name}\\\";\"")"
+                trunk_id="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"SELECT trunkid FROM trunks WHERE name=\\\"${trunk_name}\\\";\"")"
                 [ -z "${trunk_name}" ] && _die "internal error: data column wasn't found on asterisk database, the elastix system may be broken"
 
                 printf "%s\\n" "${elastix_format_host} is already declared in trunk ${trunk_name}, skipping ..."
@@ -307,12 +307,12 @@ _trunk() {
                 else
                     printf "%s\\n" "adding new ${elastix_format_trunk} trunk ..."
 
-                    higher_trunk_id="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"SELECT trunkid FROM trunks;\"")"
+                    higher_trunk_id="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"SELECT trunkid FROM trunks;\"")"
                     [ -z "${higher_trunk_id}" ] && _die "internal error: trunkid column wasn't found on asterisk database, the elastix system may be broken"
                     higher_trunk_id="$(printf "%s\\n" "${higher_trunk_id}" | tail -1)"
                     higher_trunk_id="$((${higher_trunk_id} + 1))" #define next trunk
 
-                    if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"
+                    if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"
                         INSERT INTO trunks VALUES (${higher_trunk_id},'${elastix_format_trunk}','sip','','off','','','','${elastix_format_trunk}','','','off');
                         INSERT INTO sip VALUES ('tr-peer-${higher_trunk_id}','account','${elastix_format_trunk}','2');
                         INSERT INTO sip VALUES ('tr-peer-${higher_trunk_id}','host','${elastix_format_host}','3');
@@ -334,18 +334,18 @@ _trunk() {
                         _die "Error adding trunk ${elastix_format_trunk}, review manually the asterisk database"
                     fi
                     if [ -n "${elastix_format_register}" ]; then
-                        if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"INSERT INTO sip VALUES ('tr-reg-${higher_trunk_id}','register','${elastix_format_register}','0');\""; then
+                        if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"INSERT INTO sip VALUES ('tr-reg-${higher_trunk_id}','register','${elastix_format_register}','0');\""; then
                         _die "Error adding the id field to the sip table, review manually the asterisk database"
                         fi
                         fi
                 fi
             fi
 
-            if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "cd /var/lib/asterisk/bin; php /var/www/html/admin/modules/framework/bin/retrieve_conf" > /dev/null 2>&1 ; then
+            if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "cd /var/lib/asterisk/bin; php /var/www/html/admin/modules/framework/bin/retrieve_conf" > /dev/null 2>&1 ; then
                 _die "Error retriving conf, this should *never* happen, if you're looking at this message review this program and the elastix server, something is seriously broken"
             fi
 
-            if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "amportal admin reload" > /dev/null 2>&1 ; then
+            if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "amportal admin reload" > /dev/null 2>&1 ; then
                 _die "Error reloading elastix services, this should *never* happen, if you're looking at this message review this program and the elastix server, something is seriously broken"
             fi
         done
@@ -353,7 +353,7 @@ _trunk() {
         for (( i = 0 ; i < ${#elastix_ssh_host_array[@]} ; i=$i+1 ));
         do
             remote_db=""
-            remote_db="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "mysqldump -p${elastix_mysql_passwd_array[${i}]} asterisk --extended=FALSE")"
+            remote_db="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "mysqldump -p${elastix_mysql_passwd_array[${i}]} asterisk --extended=FALSE")"
 
             if ! $(printf "%s\\n" "${remote_db}" | grep "${2}" | grep "host" >/dev/null); then
                 printf "%s\\n" "'${2}' not found, skipping ..."
@@ -361,39 +361,39 @@ _trunk() {
                 id="$(printf "%s\\n" "${remote_db}" | grep "${2}" | grep "host" | cut -f1 -d"," | cut -f2 -d"(" | tr -d "'")"
                 [ -z "${id}" ] && _die "internal error: id column wasn't found on asterisk database, the elastix system may be broken"
 
-                trunk_name="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"SELECT data FROM sip WHERE id=\\\"${id}\\\" AND flags=\"2\";\"")"
+                trunk_name="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"SELECT data FROM sip WHERE id=\\\"${id}\\\" AND flags=\"2\";\"")"
                 [ -z "${trunk_name}" ] && _die "internal error: data column wasn't found on asterisk database, the elastix system may be broken"
 
-                trunk_id="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"SELECT trunkid FROM trunks WHERE name=\\\"${trunk_name}\\\";\"")"
+                trunk_id="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"SELECT trunkid FROM trunks WHERE name=\\\"${trunk_name}\\\";\"")"
                 [ -z "${trunk_name}" ] && _die "internal error: data column wasn't found on asterisk database, the elastix system may be broken"
 
                 id_reg="$(printf "%s\\n" "${remote_db}" | grep "register" | grep "tr-reg-${trunk_id}" | cut -f1 -d"," | cut -f2 -d"(" | tr -d "'")"
 
                 printf "%s\\n" "${2} is trunk ${trunk_name}, deleting ..."
 
-                if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"DELETE FROM sip WHERE id=\\\"${id}\\\";\"" ; then
+                if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"DELETE FROM sip WHERE id=\\\"${id}\\\";\"" ; then
                     _die "Error deleting trunk ${trunk_name}, review manually the asterisk database"
                 fi
 
-                if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"DELETE FROM sip WHERE id=\\\"${id}\\\";\"" ; then
+                if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"DELETE FROM sip WHERE id=\\\"${id}\\\";\"" ; then
                     _die "Error deleting trunk ${trunk_name}, review manually the asterisk database"
                 fi
 
-                if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"DELETE FROM trunks WHERE trunkid=\\\"${trunk_id}\\\";\"" ; then
+                if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"DELETE FROM trunks WHERE trunkid=\\\"${trunk_id}\\\";\"" ; then
                     _die "Error deleting trunk ${trunk_name}, review manually the asterisk database"
                 fi
 
                 if [ -n "${id_reg}" ]; then
-                    if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"DELETE FROM sip WHERE id=\\\"${id_reg}\\\";\"" ; then
+                    if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"DELETE FROM sip WHERE id=\\\"${id_reg}\\\";\"" ; then
                         _die "Error deleting trunk ${trunk_name}, review manually the asterisk database"
                     fi
                 fi
 
-                if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "cd /var/lib/asterisk/bin; php /var/www/html/admin/modules/framework/bin/retrieve_conf" > /dev/null 2>&1 ; then
+                if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "cd /var/lib/asterisk/bin; php /var/www/html/admin/modules/framework/bin/retrieve_conf" > /dev/null 2>&1 ; then
                     _die "Error retriving conf, this should *never* happen, if you're looking at this message review this program and the elastix server, something is seriously broken"
                 fi
 
-                if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "amportal admin reload" > /dev/null 2>&1 ; then
+                if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "amportal admin reload" > /dev/null 2>&1 ; then
                     _die "Error reloading elastix services, this should *never* happen, if you're looking at this message this program and the elastix server, something is seriously broken"
                 fi
             fi
@@ -402,7 +402,7 @@ _trunk() {
         for (( i = 0 ; i < ${#elastix_ssh_host_array[@]} ; i=$i+1 ));
         do
             remote_db=""
-            remote_db="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "mysqldump -p${elastix_mysql_passwd_array[${i}]} asterisk --extended=FALSE")"
+            remote_db="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "mysqldump -p${elastix_mysql_passwd_array[${i}]} asterisk --extended=FALSE")"
 
             if ! $(printf "%s\\n" "${remote_db}" | grep "${2}" | grep "host" >/dev/null); then
                 printf "%s\\n" "${2} not found, skipping ..."
@@ -410,23 +410,23 @@ _trunk() {
                 id="$(printf "%s\\n" "${remote_db}" | grep "${2}" | grep "host" | cut -f1 -d"," | cut -f2 -d"(" | tr -d "'")"
                 [ -z "${id}" ] && _die "internal error: id column wasn't found on asterisk database, the elastix system may be broken"
 
-                trunk_name="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"SELECT data FROM sip WHERE id=\\\"${id}\\\" AND flags=\"2\";\"")"
+                trunk_name="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"SELECT data FROM sip WHERE id=\\\"${id}\\\" AND flags=\"2\";\"")"
                 [ -z "${trunk_name}" ] && _die "internal error: data column wasn't found on asterisk database, the elastix system may be broken"
 
-                trunk_id="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"SELECT trunkid FROM trunks WHERE name=\\\"${trunk_name}\\\";\"")"
+                trunk_id="$(sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"SELECT trunkid FROM trunks WHERE name=\\\"${trunk_name}\\\";\"")"
                 [ -z "${trunk_name}" ] && _die "internal error: data column wasn't found on asterisk db, the elastix system may be broken"
 
                 printf "%s\\n" "${2} is trunk ${trunk_name}, changing host to ${3} ..."
 
-                if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"UPDATE sip SET data=\\\"${3}\\\" WHERE data=\\\"${2}\\\";\"" ; then
+                if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "mysql asterisk -p${elastix_mysql_passwd_array[${i}]} -se \"UPDATE sip SET data=\\\"${3}\\\" WHERE data=\\\"${2}\\\";\"" ; then
                     _die "Error editing trunk ${trunk_name}, review manually the asterisk database"
                 fi
 
-                if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "cd /var/lib/asterisk/bin; php /var/www/html/admin/modules/framework/bin/retrieve_conf" > /dev/null 2>&1 ; then
+                if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "cd /var/lib/asterisk/bin; php /var/www/html/admin/modules/framework/bin/retrieve_conf" > /dev/null 2>&1 ; then
                     _die "Error retriving conf, this should *never* happen, if you're looking at this message review this program and the elastix server, something is seriously broken"
                 fi
 
-                if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${1}]}" "${elastix_ssh_host_array[${i}]}" "amportal admin reload" > /dev/null 2>&1 ; then
+                if ! sshpass -p "${elastix_ssh_passwd_array[${i}]}" ssh -o StrictHostKeyChecking=no -o Port="${elastix_ssh_port_array[${i}]}" "${elastix_ssh_host_array[${i}]}" "amportal admin reload" > /dev/null 2>&1 ; then
                     _die "Error reloading elastix services, this should *never* happen, if you're looking at this message review this program and the elastix server, something is seriously broken"
                 fi
             fi
@@ -476,7 +476,7 @@ _update() { #replace this file with the one in the repo, when that one is newer
     #the rename is atomic because it never crosses a filesystem. The
     #certificate is checked and curl is told to fail on a 404 instead of
     #handing over the error page. stderr is left alone so you read why it failed
-    _u__new="$(wget -q -O- "${_u__url}" || curl -fsS "${_u__url}")" || { \
+    _u__new="$(wget -q -t 3 -T 10 -O- "${_u__url}" || curl --connect-timeout 10 --max-time 60 -fsS "${_u__url}")" || { \
         printf "%s\\n" \
         "ERROR: Failed to fetch update, please try later or update manually" >&2
         return 1; }
