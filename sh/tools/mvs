@@ -6,7 +6,7 @@
 # $ mvs *  #rename all files
 # $ mvs a* #rename all files starting with 'a'
 
-VERSION="2026.09.12-23:15"
+VERSION="2026.12.16-22:53"
 
 PROGNAME="$(expr "${0}" : '.*/\([^/]*\)')"
 
@@ -23,41 +23,54 @@ _die() {
     _usage >&2; exit 1
 }
 
-_mkdir_p() { #portable mkdir -p function
-    for _mkdir_p__dir; do
-        _mkdir_p__IFS="$IFS"
-        IFS="/"
-        set -- $_mkdir_p__dir
-        IFS="$_mkdir_p__IFS"
-        (
-        case "$_mkdir_p__dir" in
-            /*) cd /; shift ;;
-        esac
-        for _mkdir_p__subdir; do
-            [ -z "${_mkdir_p__subdir}" ] && continue
-            if [ -d "${_mkdir_p__subdir}" ] || mkdir "${_mkdir_p__subdir}"; then
-                if cd "${_mkdir_p__subdir}"; then
-                    :
-                else
-                    printf "%s\\n" "_mkdir_p: Can't enter ${_mkdir_p__subdir} while creating ${_mkdir_p__dir}" >&2
-                    exit 1
-                fi
-            else
-                exit 1
-            fi
-        done
-        )
-    done; unset _mkdir_p__dir
+_abort() { #nothing was renamed, and this is why
+    printf "%s\n" "${PROGNAME}: ${*}, nothing was renamed" >&2
+    exit 1
 }
 
-_dirname() { #return string containing dirname on success, 1 on failure
-    [ -z "${1}" ] && return 1
-    #http://www.linuxselfhelp.com/gnu/autoconf/html_chapter/autoconf_10.html
+_exists() { #a link that points nowhere is there all the same
+    [ -e "${1}" ] || [ -L "${1}" ]
+}
+
+_stem() { #$1 without the slashes it ends in, / stays /
+    _stem__path="${1}"
+    while :; do
+        case "${_stem__path}" in
+            /) break ;;
+            */) _stem__path="${_stem__path%/}" ;;
+            *) break ;;
+        esac
+    done
+    printf "%s\n" "${_stem__path}"
+}
+
+_clean() { #$1 with no // and no /./ in it
+    printf "%s\\n" "${1}" | LC_ALL=C sed -e 's://*:/:g' -e ':a' -e 's:/\./:/:' -e 'ta' -e 's:^\./\(.\):\1:'
+}
+
+_where() { #$1 as an absolute path, links resolved but in its last name. What
+    #is not there yet is kept as written, and a .. in that part cannot be said
     case "${1}" in
-        /*|*/*) _dirname__dir=$(expr "x${1}" : 'x\(.*\)/[^/]*' \| '.' : '.')
-                printf "%s\\n" "${_dirname__dir}" ;;
-             *) printf "%s\\n" ".";;
+        /*/*) _where__dir="${1%/*}" ;;
+        /*)   _where__dir="/" ;;
+        */*)  _where__dir="./${1%/*}" ;;
+        *)    _where__dir="." ;;
     esac
+    _where__rest="${1##*/}"
+    while [ ! -d "${_where__dir}" ]; do
+        _where__rest="${_where__dir##*/}/${_where__rest}"
+        case "${_where__dir}" in
+            /*/*) _where__dir="${_where__dir%/*}" ;;
+            /*)   _where__dir="/" ;;
+            */*)  _where__dir="${_where__dir%/*}" ;;
+            *)    _where__dir="." ;;
+        esac
+    done
+    case "/${_where__rest}/" in
+        */../*) return 1 ;;
+    esac
+    _where__dir="$(cd -P -- "${_where__dir}" && pwd -P)" || return 1
+    printf "%s/%s\n" "${_where__dir%/}" "${_where__rest}"
 }
 
 _print_warning() {
@@ -107,7 +120,7 @@ _update() { #replace this file with the one in the repo, when that one is newer
     #the rename is atomic because it never crosses a filesystem. The
     #certificate is checked and curl is told to fail on a 404 instead of
     #handing over the error page. stderr is left alone so you read why it failed
-    _u__new="$(wget -q -O- "${_u__url}" || curl -fsS "${_u__url}")" || { \
+    _u__new="$(wget -q -t 3 -T 10 -O- "${_u__url}" || curl --connect-timeout 10 --max-time 60 -fsS "${_u__url}")" || { \
         printf "%s\\n" \
         "ERROR: Failed to fetch update, please try later or update manually" >&2
         return 1; }
@@ -207,74 +220,198 @@ else
     fi
 fi
 
-tmp_mvs_file="/tmp/mvs-${$}"
+#everything is checked before the first file is touched: the plan is made of
+#the names as they are now and the names as they were edited, line by line,
+#and a plan that would put a file in the wrong place, or on top of another,
+#is not started. Every file is then moved aside and only then to its new name,
+#so two files can swap names, and a failure half way puts everything back
+work="$(mktemp -d "${TMPDIR:-/tmp}/${PROGNAME}.XXXXXX")" || exit 1
+trap 'rm -rf "${work}"' EXIT
+trap 'exit 130' HUP INT TERM
+nl='
+'
+
 missing_files=0; for FILE; do #look for valid files in mvs parameters
-    if [ -e "${FILE}" ]; then
-        printf "%s\\n" "${FILE}" >> "${tmp_mvs_file}"
-    else
+    case "${FILE}" in
+        *"${nl}"*) _abort "'${FILE}' has a new line in its name, and a name is a line here" ;;
+    esac
+    if ! _exists "${FILE}"; then
         _print_warning "'${FILE}' doesn't exist, skipping ..."
         missing_files="$((missing_files+1))"
-        continue;
+        continue
     fi
+    stem="$(_stem "${FILE}")"
+    case "${stem##*/}" in
+        .|..) _abort "'${FILE}' cannot be renamed" ;;
+    esac
+    where="$(_where "$(_clean "${stem}")")" || _abort "cannot tell where '${FILE}' is"
+    #the same file twice, spelled the same or not, is one file to rename
+    if LC_ALL=C grep -q -x -F -e "${where}" "${work}/from.where" 2>/dev/null; then
+        _print_warning "'${FILE}' is there twice, it is renamed once"
+        continue
+    fi
+    printf "%s\\n" "${FILE}"  >> "${work}/from"
+    printf "%s\\n" "${stem}"  >> "${work}/from.stem"
+    printf "%s\\n" "${where}" >> "${work}/from.where"
 done
 
 #exit if there are no valid files to rename
-[ -f "${tmp_mvs_file}" ] || exit
+[ -f "${work}/from" ] || exit
+cp "${work}/from" "${work}/names" || exit 1
 
 #start $editor
-if ${editor} "${tmp_mvs_file}"; then
-        [ ! -t 0 ] && reset
-        tmp_mvs_file_len="$(awk 'END {print NR}' "${tmp_mvs_file}" 2>/dev/null)"
-        param_len="${#}"; param_len="$((param_len - missing_files))"
+${editor} "${work}/names" || exit 0
+#an editor read from a pipe leaves the terminal in a state, when there is one
+[ ! -t 0 ] && [ -t 1 ] && reset
 
-        #exit with error if the number of arguments and tmp_mvs_file len differ
-        if [ "${tmp_mvs_file_len}" -ne "${param_len}" ]; then
-            rm -- "${tmp_mvs_file}"
-            _die 'Numbers of files mismatch.'
-        fi
-
-        #read tmp_mvs_file line by line and rename appropriately
-        while read target_file; do
-            while [ ! -e "${source_file}" ]; do
-                source_file="${1}" && shift
-            done
-            if [ X"${source_file}" != X"${target_file}" ]; then
-                case "${target_file}" in
-                    /*|*/*)
-                        target_file="$(printf "%s" "${target_file}" | \
-                            sed "s:\$HOME:$HOME:g;s:~/:$HOME/:;")"
-                        dirname_target_file="$(_dirname "${target_file}")"
-                        if [ -e "${dirname_target_file}" ]; then
-                            if [ X"${source_file}" = X"${dirname_target_file}" ]; then
-                                mv -n -v -- "${source_file}" "${source_file}.${$}" || {
-                                    continue; }
-                                source_file="${source_file}.${$}"
-                            fi
-                        fi
-                        _mkdir_p "${dirname_target_file}"
-                        ;;
-                esac
-                if [ X"${source_file}" = X"${target_file%/}.${$}" ]; then
-                    mv -n -v -- "${source_file}" "${target_file}/${source_file%.$$}"
-                else
-                    if [ -e "${target_file}" ]; then
-                        target_file="${target_file}.${$}"
-                    fi
-                    mv -n -v -- "${source_file}" "${target_file}"
-                fi
-                case "${source_file}" in
-                    /*|*/*) rmdir -p "$(_dirname "${source_file}")" 2>/dev/null ;;
-                esac
-            fi
-            source_file=""
-        done < "${tmp_mvs_file}"
-
-        #fix appended files
-        while read target_file; do
-            if [ ! -f "${target_file}" ] && [ -f "${target_file}.${$}" ]; then
-                mv -n -v -- "${target_file}.${$}" "${target_file}"
-            fi
-        done < "${tmp_mvs_file}"
+#a last line the editor left with no new line after it is a line all the same
+[ -z "$(tail -c 1 "${work}/names")" ] || printf "\\n" >> "${work}/names"
+#exit with error if the number of files and of lines differ
+if [ "$(LC_ALL=C awk 'END {print NR}' "${work}/names")" -ne "$(LC_ALL=C awk 'END {print NR}' "${work}/from")" ]; then
+    _die 'Numbers of files mismatch.'
 fi
 
-rm "${tmp_mvs_file}"
+#the plan, seven lines a file: its name, the edited one, where it is, where
+#it goes, where it waits in between, d when it is a directory, and which of them it is
+: > "${work}/plan"
+exec 3<"${work}/from" 4<"${work}/from.stem" 5<"${work}/from.where" 6<"${work}/names"
+nth="0"; records="0"
+while IFS= read -r from <&3; do
+    IFS= read -r stem <&4; IFS= read -r where <&5; IFS= read -r to <&6
+    nth="$((nth + 1))"
+    [ X"${from}" = X"${to}" ] && continue
+    [ -n "${to}" ] || _abort "line ${nth} is empty, '${from}' needs a name"
+    there="${to}"
+    case "${there}" in
+        '~/'*)     there="${HOME}/${there#\~/}"     ;;
+        '$HOME/'*) there="${HOME}/${there#\$HOME/}" ;;
+    esac
+    #a name that ends in / is a directory to move into, unless what is renamed
+    #was given as a directory too
+    case "${there}" in
+        */) case "${from}" in
+                */) there="$(_stem "${there}")" ;;
+                 *) there="$(_stem "${there}")/${stem##*/}" ;;
+            esac ;;
+    esac
+    there="$(_clean "${there}")"
+    case "/${there}" in
+        */.|*/..) _abort "'${to}' cannot be a name" ;;
+    esac
+    there="$(_where "${there}")" || _abort "'${to}' goes through .. in a directory that is not there"
+    [ X"${there}" = X"${where}" ] && continue
+    records="$((records + 1))"
+    kind="f"; [ -d "${where}" ] && [ ! -L "${where}" ] && kind="d"
+    printf "%s\\n" "${from}" "${to}" "${where}" "${there}" "${where%/*}/.${PROGNAME}.${$}.${nth}" "${kind}" "${records}" >> "${work}/plan"
+done
+exec 3<&- 4<&- 5<&- 6<&-
+[ -s "${work}/plan" ] || exit 0
+
+#what can be said from the names alone
+_why="$(LC_ALL=C awk -v inside="${work}/inside" '
+    { v[int((NR - 1) / 7) + 1, (NR - 1) % 7 + 1] = $0; n = int((NR - 1) / 7) + 1 }
+    END {
+        for (i = 1; i <= n; i++) {
+            if (v[i, 4] in to) { print "'\''" v[i, 2] "'\'' would be the name of '\''" v[to[v[i, 4]], 1] "'\'' and of '\''" v[i, 1] "'\''"; exit 1 }
+            to[v[i, 4]] = i
+        }
+        for (i = 1; i <= n; i++) for (j = 1; j <= n; j++) if (i != j) {
+            if (index(v[i, 3], v[j, 3] "/") == 1) {
+                print "'\''" v[i, 1] "'\'' is inside '\''" v[j, 1] "'\'', which is renamed too: rename them in two goes"; exit 1 }
+            if (v[j, 6] == "d" && index(v[i, 4], v[j, 3] "/") == 1) {
+                print "'\''" v[i, 2] "'\'' would be inside '\''" v[j, 1] "'\'', which is renamed too: rename them in two goes"; exit 1 }
+            if (index(v[j, 4], v[i, 4] "/") == 1) {
+                if (v[i, 6] != "d") { print "'\''" v[j, 2] "'\'' would be inside '\''" v[i, 2] "'\'', which is not a directory"; exit 1 }
+                #a directory renamed takes what it has with it
+                print v[i, 3] substr(v[j, 4], length(v[i, 4]) + 1) > inside
+                print "'\''" v[j, 2] "'\'' would land on what '\''" v[i, 1] "'\'' already has inside" > inside
+            }
+        }
+    }' "${work}/plan")" || _abort "${_why}"
+
+#and what has to be looked at: a name taken is taken, unless it is one of the
+#files renamed here, and a directory in the way has to be one
+while IFS= read -r from && IFS= read -r to && IFS= read -r where && \
+      IFS= read -r there && IFS= read -r hold && IFS= read -r kind && IFS= read -r idx; do
+    if _exists "${there}" && ! LC_ALL=C grep -q -x -F -e "${there}" "${work}/from.where"; then
+        #the same file under another name: a change of case in macos
+        [ "${where}" -ef "${there}" ] && [ ! -L "${there}" ] || \
+            _abort "'${to}' is there already, it would be overwritten"
+    fi
+    _exists "${hold}" && _abort "'${hold}' is in the way"
+    dir="${there%/*}"
+    while [ -n "${dir}" ] && [ ! -d "${dir}" ]; do
+        if _exists "${dir}" && ! LC_ALL=C grep -q -x -F -e "${dir}" "${work}/from.where"; then
+            _abort "'${to}' would be inside '${dir}', which is not a directory"
+        fi
+        dir="${dir%/*}"
+    done
+done < "${work}/plan"
+if [ -f "${work}/inside" ]; then
+    while IFS= read -r path && IFS= read -r why; do
+        _exists "${path}" && _abort "${why}"
+    done < "${work}/inside"
+fi
+
+#a directory goes to its new name before anything goes inside it
+LC_ALL=C awk 'NR % 7 == 4 { print length($0), (NR + 3) / 7 }' "${work}/plan" | \
+    sort -k1,1n -k2,2n | awk '{ print $2 }' > "${work}/order"
+_records() { #$1 a file of numbers, the records of the plan in that order
+    LC_ALL=C awk 'FILENAME == ARGV[1] { order[++n] = $1; next }
+        { r = int((FNR - 1) / 7) + 1; rec[r] = rec[r] $0 "\n" }
+        END { for (i = 1; i <= n; i++) printf "%s", rec[order[i]] }' "${1}" "${work}/plan"
+}
+_records "${work}/order" > "${work}/plan.ordered"
+_undo() { #everything back where it was. What took its new name goes aside
+    #again, newest first: its line was written before it was moved, so what
+    #is still aside was not
+    trap '' HUP INT TERM
+    : >> "${work}/moved"
+    LC_ALL=C awk '{ l[NR] = $0 } END { for (i = NR; i > 0; i--) print l[i] }' "${work}/moved" > "${work}/moved.back"
+    _records "${work}/moved.back" > "${work}/plan.back"
+    while IFS= read -r from && IFS= read -r to && IFS= read -r where && \
+          IFS= read -r there && IFS= read -r hold && IFS= read -r kind && IFS= read -r idx; do
+        if ! _exists "${hold}" && _exists "${there}"; then
+            mv -- "${there}" "${hold}" </dev/null
+        fi
+    done < "${work}/plan.back"
+    while IFS= read -r from && IFS= read -r to && IFS= read -r where && \
+          IFS= read -r there && IFS= read -r hold && IFS= read -r kind && IFS= read -r idx; do
+        if _exists "${hold}"; then
+            if _exists "${where}"; then
+                printf "%s\\n" "${PROGNAME}: '${from}' could not go back, it is '${hold}'" >&2
+            else
+                mv -- "${hold}" "${where}" </dev/null || \
+                    printf "%s\\n" "${PROGNAME}: '${from}' could not go back, it is '${hold}'" >&2
+            fi
+        fi
+    done < "${work}/plan"
+}
+trap '_undo; exit 130' HUP INT TERM
+
+while IFS= read -r from && IFS= read -r to && IFS= read -r where && \
+      IFS= read -r there && IFS= read -r hold && IFS= read -r kind && IFS= read -r idx; do
+    if ! mv -- "${where}" "${hold}" </dev/null || _exists "${where}"; then
+        _why="'${from}' could not be moved"; _undo; _abort "${_why}"
+    fi
+done < "${work}/plan"
+
+while IFS= read -r from && IFS= read -r to && IFS= read -r where && \
+      IFS= read -r there && IFS= read -r hold && IFS= read -r kind && IFS= read -r idx; do
+    printf "%s\\n" "${idx}" >> "${work}/moved"
+    if _exists "${there}" || ! mkdir -p -- "${there%/*}" </dev/null || \
+       ! mv -- "${hold}" "${there}" </dev/null || _exists "${hold}"; then
+        _why="'${from}' could not be renamed to '${to}'"; _undo; _abort "${_why}"
+    fi
+    printf "%s\\n" "renamed '${from}' -> '${to}'"
+done < "${work}/plan.ordered"
+trap 'exit 130' HUP INT TERM
+
+#and a directory a file was taken out of goes, when it is left empty
+while IFS= read -r from && IFS= read -r to && IFS= read -r where && \
+      IFS= read -r there && IFS= read -r hold && IFS= read -r kind && IFS= read -r idx; do
+    case "${from}" in
+        */*) stem="$(_stem "${from}")"; rmdir -p -- "${stem%/*}" 2>/dev/null ;;
+    esac
+done < "${work}/plan"
+exit 0

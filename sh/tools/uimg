@@ -5,7 +5,7 @@
 #example: uimg img.png
 #https://x0.at/8Ikk.png
 
-VERSION="2026.12.05-15:45"
+VERSION="2026.12.16-19:18"
 
 #tried in order, first one to answer wins. Order, not a shuffle: two hosts that
 #keep a file for different lengths of time are not mirrors of each other, and
@@ -150,7 +150,7 @@ _update() { #replace this file with the one in the repo, when that one is newer
     #the rename is atomic because it never crosses a filesystem. The
     #certificate is checked and curl is told to fail on a 404 instead of
     #handing over the error page. stderr is left alone so you read why it failed
-    _u__new="$(wget -q -O- "${_u__url}" || curl -fsS "${_u__url}")" || { \
+    _u__new="$(wget -q -t 3 -T 10 -O- "${_u__url}" || curl --connect-timeout 10 --max-time 60 -fsS "${_u__url}")" || { \
         printf "%s\\n" \
         "ERROR: Failed to fetch update, please try later or update manually" >&2
         return 1; }
@@ -254,9 +254,12 @@ _uimg() {
         #name is 128 random bits and not anything a clock could give away
         _ufilebin__bin="uimg-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
         _ufilebin__url="https://filebin.net/${_ufilebin__bin}/image.${1##*.}"
-        if curl ${LIMITS} -fsS --retry "2" --data-binary "@${1}" \
-            -H "Content-Type: application/octet-stream" \
-            "${_ufilebin__url}" >/dev/null 2>&1; then
+        #and since the link is ours, only a 201 says there is something in it:
+        #a maintenance page answers 200 and would pass for an upload
+        _ufilebin__code="$(curl ${LIMITS} -fsS --retry "2" --data-binary "@${1}" \
+            -H "Content-Type: application/octet-stream" -o /dev/null        \
+            -w '%{http_code}' "${_ufilebin__url}" 2>/dev/null)"
+        if [ X"${_ufilebin__code}" = X"201" ]; then
             printf "%s" "${_ufilebin__url}"
         else
             printf "%s\\n" "https://filebin.net api timeout" >&2

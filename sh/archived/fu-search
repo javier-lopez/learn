@@ -7,7 +7,7 @@
 #another one liner
 #...
 
-VERSION="2026.09.13-23:10"
+VERSION="2026.12.16-23:01"
 
 PROGNAME="$(expr "${0}" : '.*/\([^/]*\)')"
 BLUE="$(printf "\\033[0;34m")"
@@ -82,7 +82,7 @@ _update() { #replace this file with the one in the repo, when that one is newer
     #the rename is atomic because it never crosses a filesystem. The
     #certificate is checked and curl is told to fail on a 404 instead of
     #handing over the error page. stderr is left alone so you read why it failed
-    _u__new="$(wget -q -O- "${_u__url}" || curl -fsS "${_u__url}")" || { \
+    _u__new="$(wget -q -t 3 -T 10 -O- "${_u__url}" || curl --connect-timeout 10 --max-time 60 -fsS "${_u__url}")" || { \
         printf "%s\\n" \
         "ERROR: Failed to fetch update, please try later or update manually" >&2
         return 1; }
@@ -191,11 +191,21 @@ _urlencode() {
 #path mean something other than themselves
 URL="https://www.commandlinefu.com/commands/matching/$(_urlencode "${PATTERN}")/$(_urlencode "$(printf "%s" "${PATTERN}" | base64)")/plaintext/sort-by-votes"
 
+#the answer is held before anything reads it: at the head of a pipe, a site
+#that does not answer was an empty list and the status of whatever read it
+ANSWER="$(curl --connect-timeout 10 --max-time 30 -fsSL "${URL}")" || {
+    printf "%s\\n" "${PROGNAME}: commandlinefu.com did not answer" >&2
+    exit 1
+}
+ANSWER="$(printf "%s\\n" "${ANSWER}" | grep -v "commandlinefu.com by David Winterbottom")"
+[ -n "${ANSWER}" ] || {
+    printf "%s\\n" "${PROGNAME}: no commands for '${PATTERN}'" >&2
+    exit 1
+}
+
 if [ -z "${CFLAG}" ]; then
-    curl -fsSL "${URL}" |\
-    grep --invert-match "commandlinefu.com by David Winterbottom"
+    printf "%s\\n" "${ANSWER}"
 else
-    curl -fsSL "${URL}" |\
-    grep --invert-match "commandlinefu.com by David Winterbottom" | sed -e " s:^#.*:${PURPLE}&${DEFAULT}:g" \
-    -e " s:[^#].*:${LIGHT_GREEN}&${DEFAULT}:g" -e "/#/!s/\<${PATTERN}\>/${YELLOW}&${LIGHT_GREEN}/g"
+    printf "%s\\n" "${ANSWER}" | sed -e " s:^#.*:${PURPLE}&${DEFAULT}:g" \
+    -e " s:[^#].*:${LIGHT_GREEN}&${DEFAULT}:g" -e "/#/!s/\\<${PATTERN}\\>/${YELLOW}&${LIGHT_GREEN}/g"
 fi

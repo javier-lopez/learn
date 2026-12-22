@@ -25,7 +25,7 @@
 #code/learn/sh/is/kernel-ck-ubuntu
 #...
 
-VERSION="2026.12.06-23:20"
+VERSION="2026.12.19-11:55"
 
 _basename() {
     [ -z "${1}" ] && return 1 || _basename__name="${1}"
@@ -166,6 +166,10 @@ _printtime() {
     printf "%s\\n" "${_printtime__day}d ${_printtime__hour}h ${_printtime__min}m ${_printtime__sec}s"
 }
 
+_quote() { #a word the rsync command is eval'd with: in single quotes, a ' closed and escaped
+    printf "'%s'" "$(printf "%s" "${1}" | sed "s/'/'\\\\''/g")"
+}
+
 _internetavailable() {
     ping -q -w 1 -c 1 google.com >/dev/null 2>&1 && return 0 || return 1
 }
@@ -207,7 +211,7 @@ _backup() {
 
         #an exclude file is optional: rsync ends at once on one it cannot open
         if [ -f "${_backup_exclude_file}" ]; then
-            _backup__exclude="--exclude-from=${_backup_exclude_file}"
+            _backup__exclude="$(_quote "--exclude-from=${_backup_exclude_file}")"
             _verbose "exclude file : ${_backup_exclude_file}"
         else
             _backup__exclude=""
@@ -220,19 +224,22 @@ _backup() {
         #copy of a file changed at the same size within the same second, and
         #a snapshot links it. The price: every file is read on both sides on
         #every run
+        #
+        #the command is eval'd: the paths are quoted, or one with a space in
+        #its name is two arguments and its copy fails
         if [ -d "${_backup__realpath}" ]; then
             _backup__rsync="$(printf "%s %s %s %s %s %s" "rsync ${_backup__dry_run} -avz --checksum"  \
                 "-e \"ssh -p ${_backup__remote_port} -i ${_backup__sshkey}\" --partial" \
                 "--one-file-system --delete ${_backup__exclude}"     \
                 "${_backup__extra_flags}" \
-                "${_backup__realpath}/"   \
-                "${_backup__remote_user}@${_backup__remote_server}/${_backup__remotepath}")"
+                "$(_quote "${_backup__realpath}/")"   \
+                "$(_quote "${_backup__remote_user}@${_backup__remote_server}/${_backup__remotepath}")")"
         elif [ -f "${_backup__realpath}" ]; then
             _backup__rsync="$(printf "%s %s %s %s %s" "rsync ${_backup__dry_run} -avz --checksum"   \
                "-e \"ssh -p ${_backup__remote_port} -i ${_backup__sshkey}\" --partial"   \
                "--one-file-system --delete --partial ${_backup__extra_flags}"            \
-               "${_backup__realpath}" \
-               "${_backup__remote_user}@${_backup__remote_server}/${_backup__remotepath}")"
+               "$(_quote "${_backup__realpath}")" \
+               "$(_quote "${_backup__remote_user}@${_backup__remote_server}/${_backup__remotepath}")")"
         fi
         _verbose "exec         : ${_backup__rsync}"
         #rsync's exit is kept (a pipe into tee answers tee's) through a fd of
@@ -284,17 +291,26 @@ _snapshot_expired() { #the snapshots (YYYY-MM-DD, one per line) past D,W,M
     #kept: the newest D; the newest of each of the newest W weeks; the newest
     #of each of the newest M months. A name that is not a date is never said
     _snapshot_expired__keep="${1}"
-    awk '/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/' | sort -r | while read -r _snapshot_expired__day; do
-        printf "%s %s %s\\n" "${_snapshot_expired__day}" \
-            "$(date -d "${_snapshot_expired__day}" +%G-%V 2>/dev/null)" \
-            "${_snapshot_expired__day%-*}"
-    done | awk -v keep="${_snapshot_expired__keep}" '
+    #
+    #the week is counted here and not asked of date(1): no two systems read a
+    #date the same way, and where it was not read every day was of one week
+    awk '/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/' | sort -r | awk -v keep="${_snapshot_expired__keep}" '
+        function days(y, m, d) { #since 0000-03-01, a year that starts in march ends in its leap day
+            if (m < 3) { y--; m += 12 }
+            return 365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * (m - 3) + 2) / 5) + d
+        }
         BEGIN { split(keep, k, ",") }
         {
+            split($1, date, "-"); year = date[1] + 0; month = date[2] + 0; day = date[3] + 0
+            if (month < 1 || month > 12 || day < 1) next
+            first = days(year, month, 1)
+            if (day > (month == 12 ? days(year + 1, 1, 1) : days(year, month + 1, 1)) - first) next
+            week = int((first + day) / 7); month = year "-" month
+
             kept = 0
-            if (NR <= k[1]) kept = 1
-            if (!($2 in weeks)  && nweeks  < k[2]) { weeks[$2];  nweeks++;  kept = 1 }
-            if (!($3 in months) && nmonths < k[3]) { months[$3]; nmonths++; kept = 1 }
+            if (++ndays <= k[1]) kept = 1
+            if (!(week in weeks)   && nweeks  < k[2]) { weeks[week];   nweeks++;  kept = 1 }
+            if (!(month in months) && nmonths < k[3]) { months[month]; nmonths++; kept = 1 }
             if (!kept) print $1
         }'
 }
@@ -390,7 +406,7 @@ _update() { #replace this file with the one in the repo, when that one is newer
     #the rename is atomic because it never crosses a filesystem. The
     #certificate is checked and curl is told to fail on a 404 instead of
     #handing over the error page. stderr is left alone so you read why it failed
-    _u__new="$(wget -q -O- "${_u__url}" || curl -fsS "${_u__url}")" || { \
+    _u__new="$(wget -q -t 3 -T 10 -O- "${_u__url}" || curl --connect-timeout 10 --max-time 60 -fsS "${_u__url}")" || { \
         printf "%s\\n" \
         "ERROR: Failed to fetch update, please try later or update manually" >&2
         return 1; }

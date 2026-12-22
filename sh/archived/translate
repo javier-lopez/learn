@@ -11,7 +11,7 @@
 #example: translate "hola mundo"
 #hello world
 
-VERSION="2016.09.28-23:46"
+VERSION="2026.12.16-19:18"
 
 #TODO 18-12-2015 13:32 >> add more translation apis, eg, mymemory
 TRANSLATION_APIS="google"
@@ -153,7 +153,7 @@ _translate() {
             #--data-urlencode "text=${_tg__phrase}"            \
             #http://translate.google.com/translate_a/t)"
 
-        _tg__page="$(wget -U "Mozilla/5.0" -q -O- "http://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl}&tl=${tl}&dt=t&q=${*}")"
+        _tg__page="$(wget -t 3 -T 10 -U "Mozilla/5.0" -q -O- "http://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl}&tl=${tl}&dt=t&q=${*}")"
         [ -z "${_tg__page}" ] && return 1 || printf "%s\\n" "${_tg__page}" | cut -d\" -f2
     }
 
@@ -226,7 +226,7 @@ _update() { #replace this file with the one in the repo, when that one is newer
     #the rename is atomic because it never crosses a filesystem. The
     #certificate is checked and curl is told to fail on a 404 instead of
     #handing over the error page. stderr is left alone so you read why it failed
-    _u__new="$(wget -q -O- "${_u__url}" || curl -fsS "${_u__url}")" || { \
+    _u__new="$(wget -q -t 3 -T 10 -O- "${_u__url}" || curl --connect-timeout 10 --max-time 60 -fsS "${_u__url}")" || { \
         printf "%s\\n" \
         "ERROR: Failed to fetch update, please try later or update manually" >&2
         return 1; }

@@ -30,13 +30,30 @@ test X"$(backup-remote-rsync -r localhost -k 7,x,6 2>&1|head -1)" = X"backup-rem
 #a copy compares each file by its content: a file changed at the same size and
 #mtime second reaches the backup (rsync's quick check had kept the old bytes).
 #The remote server is this host, reached by an ssh that runs its command here
-mkdir -p bin src remote home; : > key
+mkdir -p bin sum.src sum.remote home; : > key
 printf '%s\n' '#!/bin/sh' 'while [ $# -gt 0 ]; do case "$1" in -p|-i|-o|-l) shift 2 ;; -*) shift ;; *) break ;; esac; done' 'shift' 'cd "$HOME" && exec sh -c "$*"' > bin/ssh; chmod +x bin/ssh
-printf '%061d\n' 1 > src/prefix; touch -d @1765177222 src/prefix
-HOME="${PWD}/home" PATH="${PWD}/bin:${PATH}" backup-remote-rsync -r "localhost:${PWD}/remote" -u u -i "${PWD}/key" -l "${PWD}/log" "${PWD}/src" >/dev/null 2>&1 </dev/null
-printf '%061d\n' 2 > src/prefix; touch -d @1765177222 src/prefix
-HOME="${PWD}/home" PATH="${PWD}/bin:${PATH}" backup-remote-rsync -r "localhost:${PWD}/remote" -u u -i "${PWD}/key" -l "${PWD}/log" "${PWD}/src" >/dev/null 2>&1 </dev/null
-cmp src/prefix remote/root-*-src/prefix
+printf '%061d\n' 1 > sum.src/prefix; touch -d @1765177222 sum.src/prefix
+HOME="${PWD}/home" PATH="${PWD}/bin:${PATH}" backup-remote-rsync -r "localhost:${PWD}/sum.remote" -u u -i "${PWD}/key" -l "${PWD}/log" "${PWD}/sum.src" >/dev/null 2>&1 </dev/null
+printf '%061d\n' 2 > sum.src/prefix; touch -d @1765177222 sum.src/prefix
+HOME="${PWD}/home" PATH="${PWD}/bin:${PATH}" backup-remote-rsync -r "localhost:${PWD}/sum.remote" -u u -i "${PWD}/key" -l "${PWD}/log" "${PWD}/sum.src" >/dev/null 2>&1 </dev/null
+cmp sum.src/prefix sum.remote/root-*-sum.src/prefix
+#the snapshots to prune do not depend on what date(1) reads: a day it did not read put every week in one. Weeks start in
+#monday, 2026-12-28 and 2027-01-03 are of the same one, and a name that is not a day is not said
+sed -n '/^_snapshot_expired()/,/^}/p' ../../tools/backup-remote-rsync > expired.sh && test -s expired.sh
+expired() { (date() { printf "%s\n" "${*}" >> asked.date; return 1; }; . ./expired.sh; _snapshot_expired "${1}") | tr '\n' ' '; }
+test X"$(printf "%s\n" 2027-01-04 2027-01-03 2026-12-28 2026-12-27 2026-12-20 lost+found 2026-02-30 2026-13-01 | expired 1,3,0)" = X"2026-12-28 2026-12-20 "
+test X"$(printf "%s\n" 2027-01-04 2027-01-03 2026-12-28 2026-12-27 2026-11-30 2024-02-29 | expired 0,0,3)" = X"2027-01-03 2026-12-27 2024-02-29 "
+test ! -e asked.date
+#a path with a space or a quote in its name is one argument of rsync, and a $( in one is not run. ssh runs the remote
+#side right here, and ping always answers
+mkdir fake remote src "src/my docs" "src/it's \$(touch ran)" && touch fake/key
+printf '%s\n' '#!/bin/sh' 'while [ "${#}" -gt 0 ]; do case "${1}" in -p|-i|-o|-l) shift 2 ;; -*) shift ;; *) break ;; esac; done' 'shift; cd "${REMOTE}" && exec sh -c "${*}"' > fake/ssh && chmod +x fake/ssh
+printf '%s\n' '#!/bin/sh' 'exit 0' > fake/ping && chmod +x fake/ping
+echo a > "src/my docs/a" && echo x > "src/my docs/x.tmp" && echo '*.tmp' > "src/my docs.backup-remote-rsync.exclude" && echo b > "src/it's \$(touch ran)/b" && echo c > "src/a file"
+brr() { REMOTE="${PWD}/remote" BACKUP_REMOTE_RSYNC_DIR="${PWD}/run" PATH="${PWD}/fake:${PATH}" backup-remote-rsync -r "localhost:${PWD}/remote" -s -i fake/key "${@}" > said 2>said.err; }
+brr "${PWD}/src/my docs" "${PWD}/src/it's \$(touch ran)" "${PWD}/src/a file"; test X"${?}" = X"0"
+test X"$(cat remote/*"-src-my docs/a") $(cat remote/*"-src-it's \$(touch ran)/b") $(cat remote/*"-src-a file")" = X"a b c"
+test ! -e remote/*"-src-my docs/x.tmp" && test ! -e ran && test ! -e remote/ran
 @end
 
 @begin{bin-dpkg-rdeps}
@@ -356,31 +373,8 @@ rm waa && printf "%s" "c.tar.gz" | extract waa.tar && test -f cuicui && test -f 
 test X"$(cat cuicui)" = X"o@o/" && test X"$(cat cuakcuak)" = X"\oVo" && test X"$(cat waa)" = X"oOo"
 @end
 
-@begin{fu-search}
-fu-search; test X"${?}"                                 = X"1"
-fu-search -h; test X"${?}"                              = X"0"
-printf "%s" '-h' | fu-search; test X"${?}"              = X"0"
-fu-search -c; test X"${?}"                              = X"1"
-printf "%s" '-c' | fu-search; test X"${?}"              = X"1"
-fu-search -c grep; test X"${?}"                         = X"0"
-printf "%s" '-c grep' | fu-search; test X"${?}"         = X"0"
-fu-search -cui; test X"${?}"                            = X"1"
-printf "%s" '-cui' | fu-search; test X"${?}"            = X"1"
-fu-search --help; test X"${?}"                          = X"0"
-printf "%s" '--help' | fu-search; test X"${?}"          = X"0"
-test X"$(fu-search | head -1)"                          = X""
-test X"$(fu-search 2>&1 | head -1)"                     = X"Usage: fu-search [options] pattern ..."
-test X"$(fu-search -h   | head -1)"                     = X"Usage: fu-search [options] pattern ..."
-test X"$(printf "%s" '-h' | fu-search | head -1)"       = X"Usage: fu-search [options] pattern ..."
-test X"$(fu-search -c | head -1)"                       = X""
-test X"$(fu-search -c 2>&1|head -1)"                    = X"Usage: fu-search [options] pattern ..."
-test X"$(printf "%s" '-c' | fu-search 2>&1 | head -1)"  = X"Usage: fu-search [options] pattern ..."
-test X"$(fu-search --help | head -1)"                   = X"Usage: fu-search [options] pattern ..."
-test X"$(printf "%s" '--help' | fu-search  | head -1)"  = X"Usage: fu-search [options] pattern ..."
-test X"$(fu-search -cui | head -1)"                     = X""
-test X"$(fu-search -cui 2>&1|head -1)"                  = X"fu-search: unrecognized option '-cui'"
-test X"$(printf "%s" '-cui' | fu-search  2>&1|head -1)" = X"fu-search: unrecognized option '-cui'"
-@end
+#fu-search moved to sh/archived. Its only site, commandlinefu.com, stopped
+#answering in October 2026 and its name has no address since; nothing took over
 
 @begin{fuck}
 #review tests after rewriting fuck
@@ -467,6 +461,24 @@ test X"$(cat cfstub/args)" = X"[--][nosuchcmdxyz][a b][c]"
 rm -f cfstub/args; fuck -c '2+2' >/dev/null 2>&1; test ! -e cfstub/args
 @end
 
+@begin{gh-release-downloader}
+gh-release-downloader; test X"${?}"                = X"1"
+gh-release-downloader -h; test X"${?}"             = X"0"
+test X"$(gh-release-downloader -h | head -1)"      = X"Usage: gh-release-downloader [OPTION]... USER/REPO ..."
+test X"$(gh-release-downloader --cui 2>&1|head -1)" = X"gh-release-downloader: unrecognized option '--cui'"
+#github played by a wget and a curl of our own: two releases, v2 the latest
+mkdir fake
+printf '%s\n' '#!/bin/sh' 'case "${*}" in' '    */releases/latest*) r="v2" ;;' '    */releases*) r="v1 v2" ;;' '    *) exit 0 ;;' 'esac' 'for v in ${r}; do printf "%s\n" "\"browser_download_url\": \"https://github.com/u/r/releases/download/${v}/r_${v}_linux_amd64.tar.gz\""; done' > fake/wget
+chmod +x fake/wget && cp fake/wget fake/curl
+#its cache goes to TMPDIR, here and not in the /tmp of whoever runs this
+mkdir tmp
+gh() { TMPDIR="${PWD}/tmp" PATH="${PWD}/fake:${PATH}" gh-release-downloader -n -a amd64 -O linux "${@}" > said 2>said.err; }
+gh u/r && test X"$(cat said)" = X"r_v2_linux_amd64.tar.gz"
+#a release is the one asked for, however the option is written
+for o in '-r v1' '-rv1' '--release v1' '--releasev1'; do gh ${o} u/r && test X"$(cat said)" = X"r_v1_linux_amd64.tar.gz" || { printf "%s\n" "${o}: $(cat said said.err)"; exit 1; }; done
+test -d tmp/gh-release-downloader/u/r/v1
+@end
+
 @begin{governator}
 governator; test X"${?}" = X"$(test -f /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor && printf "0" || printf "1")"
 governator -h; test X"${?}"                                     = X"0"
@@ -544,6 +556,8 @@ pass=$(mkpass 1)   && test X"${#pass}" = X"1"
 pass=$(mkpass 16)  && test X"${#pass}" = X"16"
 pass=$(mkpass 100) && test X"${#pass}" = X"100"
 pass=$(mkpass 0)   ;  test X"${#pass}" = X"0"
+pass=$(LC_ALL=en_US.UTF-8 mkpass 1000)    && test "$(printf "%s" "${pass}" | LC_ALL=C tr -d '!-~' | wc -c)" -eq "0"
+pass=$(LC_ALL=en_US.UTF-8 mkpass -a 1000) && test "$(printf "%s" "${pass}" | LC_ALL=C tr -d '0-9A-Za-z' | wc -c)" -eq "0"
 @end
 
 @begin{mvs}
@@ -563,6 +577,62 @@ test X"$(printf "%s" '--help' | mvs | head -1)"   = X"Usage: mvs [options] file 
 test X"$(mvs --cui | head -1)"                    = X""
 test X"$(mvs --cui 2>&1|head -1)"                 = X"mvs: unrecognized option '--cui'"
 test X"$(printf "%s" '--cui' | mvs 2>&1|head -1)" = X"mvs: unrecognized option '--cui'"
+#an editor of our own writes NAMES as the edited list, and a sandbox w is made anew for every case
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${NAMES}" > "${1}"' > editor
+printf '%s\n' '#!/bin/sh' 'printf "%s" "${NAMES}" > "${1}"' > editor.bare
+printf '%s\n' '#!/bin/sh' 'exit 1' > editor.quit
+chmod +x editor editor.bare editor.quit
+#the sandbox moves, so the tools are reached by a path that does not
+PATH="$(cd ../../tools && pwd):${PATH}"; top="${PWD}"; EDITOR="${top}/editor"; export EDITOR
+fresh() { cd "${top}" && rm -rf w && mkdir w && cd w; }
+#what an assignment before a function does to the shell after it is left to each shell, so env carries them
+names() { _names="${1}"; shift; env NAMES="${_names}" "${@}" > "${top}/said" 2> "${top}/said.err"; }
+now() { find . ! -name . | LC_ALL=C sort | tr '\n' ' '; }
+#a new line, made in one line: every line here ends in || exit 1
+nl="$(printf '\n.')"; nl="${nl%.}"
+#what is renamed is what was edited, line by line, and nothing is said on the way
+fresh; touch a b; names "x${nl}y" mvs a b; test X"${?}" = X"0" && test X"$(now)" = X"./x ./y " && test ! -s "${top}/said.err"
+test X"$(cat "${top}/said")" = X"renamed 'a' -> 'x'${nl}renamed 'b' -> 'y'"
+#a line left as it was is a file left alone, and the last line needs no new line after it
+fresh; touch a b; names "a${nl}z" EDITOR="${top}/editor.bare" mvs a b; test X"${?}" = X"0" && test X"$(now)" = X"./a ./z "
+#an editor that quits renames nothing
+fresh; touch a; names "x" EDITOR="${top}/editor.quit" mvs a; test X"${?}" = X"0" && test X"$(now)" = X"./a "
+#a file given twice, spelled the same or not, is renamed once and said so: it used to take the next file in its place
+fresh; touch a; names "b" mvs a a ./a; test X"${?}" = X"0" && test X"$(now)" = X"./b " && grep -q "'a' is there twice" "${top}/said.err"
+fresh; touch a; names "b${nl}c" mvs a a; test X"${?}" = X"1" && test X"$(now)" = X"./a " && grep -q -x 'Numbers of files mismatch.' "${top}/said.err"
+#a name is a line, spaces and backslashes in it too
+fresh; touch "my file" 'x\y'; names " my  file ${nl}a\b" mvs "my file" 'x\y'; test X"${?}" = X"0" && test -f " my  file " && test -f 'a\b' && test X"$(now)" = X"./ my  file  ./a\b "
+#two files swap their names, and three go round
+fresh; echo A > a; echo B > b; names "b${nl}a" mvs a b; test X"${?}" = X"0" && test X"$(cat a)$(cat b)" = X"BA"
+fresh; echo A > a; echo B > b; echo C > c; names "b${nl}c${nl}a" mvs a b c; test X"$(cat a)$(cat b)$(cat c)" = X"CAB"
+#a name that is taken is not overwritten, nor given a number: nothing is renamed and that is said
+fresh; echo A > a; echo C > c; names "c" mvs a; test X"${?}" = X"1" && test X"$(now)" = X"./a ./c " && test X"$(cat c)" = X"C"
+test X"$(cat "${top}/said.err")" = X"mvs: 'c' is there already, it would be overwritten, nothing was renamed" && test ! -s "${top}/said"
+fresh; touch a b; names "x${nl}x" mvs a b; test X"${?}" = X"1" && test X"$(now)" = X"./a ./b " && grep -q "'x' would be the name of 'a' and of 'b'" "${top}/said.err"
+fresh; touch a b; names "a${nl}a" mvs a b; test X"${?}" = X"1" && test X"$(now)" = X"./a ./b "
+fresh; touch a; names "" mvs a; test X"${?}" = X"1" && test X"$(now)" = X"./a " && grep -q "line 1 is empty" "${top}/said.err"
+#a file inside a directory renamed too goes in two goes: in one, the next file took its name
+fresh; mkdir d; touch d/f z; names "e${nl}d/g${nl}zz" mvs d d/f z; test X"${?}" = X"1" && test X"$(now)" = X"./d ./d/f ./z " && grep -q "'d/f' is inside 'd', which is renamed too" "${top}/said.err"
+fresh; mkdir d; touch d/f z; names "d/g${nl}zz" mvs d/f z; test X"${?}" = X"0" && test X"$(now)" = X"./d ./d/g ./zz "
+fresh; mkdir d; touch f; names "e${nl}d/f" mvs d f; test X"${?}" = X"1" && test X"$(now)" = X"./d ./f " && grep -q "'d/f' would be inside 'd', which is renamed too" "${top}/said.err"
+#a name ending in / is the directory to go into, a directory gets its name before anything goes inside, and what is missing is made
+fresh; mkdir d; touch f; names "d/" mvs f; test X"${?}" = X"0" && test X"$(now)" = X"./d ./d/f "
+fresh; mkdir d; names "e/" mvs d/; test X"${?}" = X"0" && test X"$(now)" = X"./e "
+fresh; mkdir d; touch f; names "e/f${nl}e" mvs f d; test X"${?}" = X"0" && test X"$(now)" = X"./e ./e/f "
+fresh; mkdir d; touch f d/f; names "e/f${nl}e" mvs f d; test X"${?}" = X"1" && test X"$(now)" = X"./d ./d/f ./f " && grep -q "'e/f' would land on what 'd' already has inside" "${top}/said.err"
+fresh; touch f; names "new/sub/f" mvs f; test X"${?}" = X"0" && test X"$(now)" = X"./new ./new/sub ./new/sub/f "
+fresh; echo A > a; names "a/b" mvs a; test X"${?}" = X"0" && test X"$(now)" = X"./a ./a/b " && test X"$(cat a/b)" = X"A"
+fresh; touch a b; names "a/b" mvs b; test X"${?}" = X"1" && test X"$(now)" = X"./a ./b " && grep -q "which is not a directory" "${top}/said.err"
+fresh; touch a b; names "a/x${nl}b/y" mvs a b; test X"${?}" = X"0" && test X"$(now)" = X"./a ./a/x ./b ./b/y "
+#and a directory left empty by a file taken out of it goes
+fresh; mkdir -p d/e; touch d/e/f; names "f" mvs d/e/f; test X"${?}" = X"0" && test X"$(now)" = X"./f "
+#a link is renamed and not what it points to, even one that points nowhere
+fresh; ln -s nowhere l; names "m" mvs l; test X"${?}" = X"0" && test -L m && test X"$(now)" = X"./m "
+#a ~/ starts in the home
+fresh; mkdir home; touch f; names "~/g" HOME="${PWD}/home" mvs f; test X"${?}" = X"0" && test X"$(now)" = X"./home ./home/g "
+#and when a rename fails half way, whichever, what was renamed goes back
+printf '%s\n' '#!/bin/sh' 'n="$(($(cat "${CALLS}") + 1))"; printf "%s\n" "${n}" > "${CALLS}"' '[ "${n}" -eq "${FAIL_AT}" ] && exit 1' 'PATH="${REAL_PATH}"; exec mv "${@}"' > "${top}/mv" && chmod +x "${top}/mv"
+for at in 1 2 3 4 5 6; do fresh; echo A > a; echo B > b; echo C > c; printf 0 > ../calls; names "b${nl}c${nl}a" CALLS="${top}/calls" FAIL_AT="${at}" REAL_PATH="${PATH}" PATH="${top}:${PATH}" mvs a b c; test X"${?}" = X"1" && test X"$(now)" = X"./a ./b ./c " && test X"$(cat a)$(cat b)$(cat c)" = X"ABC" || { printf "%s\n" "${at}: $(now) $(cat "${top}/said.err")"; exit 1; }; done
 @end
 
 @begin{pianocat}
@@ -579,6 +649,8 @@ test X"$(pianocat -s 2>&1|head -1)"      = X"Option '-s' requires a parameter"
 test X"$(pianocat -d 2>&1|head -1)"      = X"Option '-d' requires a parameter"
 test X"$(pianocat -c 2>&1|head -1)"      = X"Option '-c' requires a parameter"
 test X"$(pianocat -f 2>&1|head -1)"      = X"Option '-f' requires a parameter"
+#an option is not the parameter of the one before it, or it would be taken off the arguments twice
+for o in -b --beat -s --sound -d --directory -c --collection -f --format; do test X"$(pianocat "${o}" -q 2>&1 | head -1)" = X"Option '${o}' requires a parameter" || exit 1; done
 @end
 
 @begin{ports}
@@ -834,6 +906,12 @@ test X"$(share-backup -P 2>&1|head -1)"    = X"Option '-P' requires a parameter"
 test X"$(share-backup -c 2>&1|head -1)"    = X"Option '-c' requires a parameter"
 test X"$(share-backup stop)"               = X""
 test X"$(share-backup stop 2>&1)"          = X"No instance found"
+#with no simple-httpd around it is downloaded, and each of the four tries has a time limit
+mkdir fake
+printf '%s\n' '#!/bin/sh' 'printf "%s %s\n" "${0##*/}" "${*}" >> "${0%/*}/words"' 'exit 4' > fake/curl
+chmod +x fake/curl && cp fake/curl fake/wget
+PATH="${PWD}/fake:../../tools:/bin:/usr/bin" share-backup fake >/dev/null 2>&1; test X"${?}" = X"1"
+test X"$(grep -c -e '^wget -q -t 3 -T 10 ' -e '^curl --connect-timeout 10 --max-time 60 ' fake/words)" = X"4"
 mkdir foo && printf "%s" "o@o" > foo/cui
 share-backup -u cui -p 6230 -P cui foo; test X"${?}" = X"0"
 sleep 1
@@ -857,6 +935,115 @@ sleep 1
 test X"$(curl -s --digest -u guest:$passwd $address/cui)" = X"o@o"
 share-backup stop; test X"${?}"             = X"0"
 test ! -s /tmp/share-backup.lock
+@end
+
+@begin{simple-dlna-browser}
+simple-dlna-browser; test X"${?}"                = X"1"
+simple-dlna-browser -h; test X"${?}"             = X"0"
+simple-dlna-browser --cui; test X"${?}"          = X"1"
+test X"$(simple-dlna-browser -h | head -1)"      = X"Usage: simple-dlna-browser [options] [pattern]"
+test X"$(simple-dlna-browser --cui 2>&1|head -1)" = X"simple-dlna-browser: unrecognized option '--cui'"
+for o in -s --server -p --port -f --field; do test X"$(simple-dlna-browser "${o}" 2>&1 | head -1)" = X"Option '${o}' requires a parameter" || exit 1; done
+#a media server played by a curl of our own: it keeps what it is asked and answers one folder to a browse and one file to a search
+mkdir fake
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${*}" >> asked' 'case "${*}" in' '    *#Browse*) printf "%s\n" "&lt;container id=\"64\$2\" childCount=\"3\"&gt;&lt;dc:title&gt;Folder&lt;/dc:title&gt;" ;;' '    *) printf "%s\n" "&lt;item id=\"64\$2\"&gt;&lt;dc:title&gt;Film&lt;/dc:title&gt;&lt;res&gt;http://10.0.0.9:8200/22.mp4&lt;/res&gt;" ;;' 'esac' > fake/curl
+chmod +x fake/curl
+dlna() { rm -f asked; PATH="${PWD}/fake:${PATH}" simple-dlna-browser "${@}" > said 2>said.err; }
+#a listing of a server given by hand, whatever the order, with an id or without one
+for o in '-s 10.0.0.9 -l' '-l -s 10.0.0.9' '-s10.0.0.9 -l' '--server 10.0.0.9 --list-media' '-s 10.0.0.9 -p 8200 -l' '-l -s http://10.0.0.9:8200'; do dlna ${o} && test ! -s said.err && test X"$(head -1 said)" = X"http://10.0.0.9:8200" && grep -q Folder/ said && ! grep -q -F -e '- 64$2' said && grep -q '<ObjectID>0</ObjectID>.* http://10.0.0.9:8200/ctl/ContentDir$' asked || { printf "%s\n" "${o}: $(cat said said.err)"; exit 1; }; done
+dlna -s 10.0.0.9 -l '64$2' && test ! -s said.err && grep -q -F -e '<ObjectID>64$2</ObjectID>' asked
+#and -v is heard there too, where it shows the ids
+dlna -s 10.0.0.9 -v -l && test ! -s said.err && grep -q -F -e 'Folder/ - 64$2' said && grep -q '<ObjectID>0</ObjectID>' asked
+dlna -s 10.0.0.9 -v -l '64$2' && grep -q -F -e 'Folder/ - 64$2' said && grep -q -F -e '<ObjectID>64$2</ObjectID>' asked
+#a search takes the same options
+dlna -s 10.0.0.9 Film && test ! -s said.err && test X"$(cat said)" = X"http://10.0.0.9:8200/22.mp4" && grep -q 'dc:title contains "Film"' asked
+dlna -s 10.0.0.9 -p 8200 -v -f upnp:artist Film && test ! -s said.err && test X"$(cat said)" = X"http://10.0.0.9:8200/22.mp4 - Film" && grep -q 'upnp:artist contains "Film"' asked
+#the port goes with the server, as the help says, or on its own, and a field is heard joined to its option too
+for o in '-s 10.0.0.9:8201' '-s10.0.0.9:8201' '--server 10.0.0.9:8201' '-s http://10.0.0.9:8201' '-s 10.0.0.9 -p 8201' '-s 10.0.0.9 -p8201'; do dlna ${o} Film && test ! -s said.err && grep -q ' http://10.0.0.9:8201/ctl/ContentDir$' asked && dlna ${o} -l && test ! -s said.err && test X"$(head -1 said)" = X"http://10.0.0.9:8201" || { printf "%s\n" "${o}: $(cat said said.err)"; exit 1; }; done
+for o in '-fupnp:artist' '--fieldupnp:artist' '-f upnp:artist' '--field upnp:artist'; do dlna -s 10.0.0.9 ${o} Film && test ! -s said.err && grep -q 'upnp:artist contains "Film"' asked || { printf "%s\n" "${o}: $(cat said said.err)"; exit 1; }; done
+dlna -s 10.0.0.9:x Film; test X"${?}" = X"1" && test X"$(head -1 said.err)" = X"Invalid port: 'x'"
+dlna -s 10.0.0.300 Film; test X"${?}" = X"1" && test X"$(head -1 said.err)" = X"Invalid server IP: '10.0.0.300'"
+@end
+
+@begin{ssl-check-expiry}
+ssl-check-expiry; test X"${?}"                      = X"1"
+ssl-check-expiry -h; test X"${?}"                   = X"0"
+ssl-check-expiry --cui; test X"${?}"                = X"1"
+test X"$(ssl-check-expiry -h | head -1)"            = X"Usage: ssl-check-expiry [-d DAYS] domain.tld"
+test X"$(ssl-check-expiry --cui 2>&1 | head -1)"    = X"ssl-check-expiry: unrecognized option '--cui'"
+test X"$(ssl-check-expiry -d 2>&1 | head -1)"       = X"Option '-d' requires a parameter"
+test X"$(ssl-check-expiry -d x a.tld 2>&1|head -1)" = X"Invalid days parameters: 'x'"
+#three hosts of our own: one speaks tls, one takes the call and says nothing, and one never takes it, with its queue full.
+#An openssl of our own sends port 443 to the one in PORT and a sleep of our own makes ten seconds NAP, and both say who they were
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout key.pem -out cert.pem -days 30 -subj /CN=localhost 2>/dev/null
+printf '%s\n' 'import socket, ssl, time' 'def host(n):' '    s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(n); return s' 'tls, mute, full = host(5), host(5), host(0)' 'calls = [socket.socket() for n in range(4)]' 'for c in calls: c.setblocking(False); c.connect_ex(full.getsockname())' 'time.sleep(0.1)' 'print(*[h.getsockname()[1] for h in (tls, mute, full)], flush=True)' 'ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain("cert.pem", "key.pem")' 'while True:' '    try:' '        c = ctx.wrap_socket(tls.accept()[0], server_side=True); c.recv(1); c.close()' '    except OSError: pass' > hosts.py
+python3 hosts.py > ports 2>hosts.log & hosts="${!}"
+trap 'kill "${hosts}" 2>/dev/null' EXIT
+i="0"; until [ -s ports ] || [ "${i}" -ge "50" ]; do i="$((i + 1))"; sleep 0.1; done; test -s ports
+read tls mute full < ports
+mkdir fake
+printf '%s\n' '#!/bin/sh' 'PATH="/bin:/usr/bin"; [ X"${1}" = X"s_client" ] || exec openssl "${@}"' 'printf "%s\n" "${3}" >> asked; printf "%s\n" "${$}" >> pids; shift 3; exec openssl s_client -connect "127.0.0.1:${PORT}" "${@}"' > fake/openssl
+printf '%s\n' '#!/bin/sh' 'PATH="/bin:/usr/bin"; printf "%s\n" "${*}" >> naps; printf "%s\n" "${$}" >> pids; exec sleep "${NAP:-${1}}"' > fake/sleep
+chmod +x fake/openssl fake/sleep
+gone() { test -s pids || return 1; for p in $(cat pids); do ! kill -0 "${p}" 2>/dev/null || return 1; done; rm -f pids; }
+ask() { PORT="${1}"; shift; export PORT; PATH="${PWD}/fake:${PATH}" timeout 5 ssl-check-expiry "${@}" > said 2>said.err; }
+#a host that answers is not made to wait for the clock, and nothing is left running or said on the way
+ask "${tls}" a.tld; test X"${?}" = X"0"
+grep -q -x -e 'a.tld is OK, ssl certificate expires in: \(29\|30\) days' said && test ! -s said.err && gone
+ask "${tls}" -d 60 a.tld; test X"${?}" = X"1"
+grep -q -x -e 'a.tld WARNING, ssl certificate expires in: \(29\|30\) days' said.err && test ! -s said && gone
+#and a silent one, whichever way it is, is told apart from a certificate about to expire once ten seconds have gone
+NAP="0.5"; export NAP; rm -f naps
+for p in "${mute}" "${full}"; do ask "${p}" a.tld; test X"${?}" = X"1" && test ! -s said && test X"$(cat said.err)" = X"a.tld: no answer in 10 seconds" && gone || exit 1; done
+ask "${mute}" -q a.tld; test X"${?}" = X"1"
+test ! -s said && test ! -s said.err && gone
+test X"$(sort -u naps)" = X"10" && test X"$(sort -u asked)" = X"a.tld:443"
+#a host that refuses the call gives no certificate, and that is said and is not a date that cannot be read
+closed="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+ask "${closed}" a.tld; test X"${?}" = X"1" && test ! -s said && test X"$(cat said.err)" = X"a.tld:443: no certificate, the host is unknown, refused the call or does not speak tls" && gone
+ask "${closed}" -q a.tld; test X"${?}" = X"1" && test ! -s said && test ! -s said.err && gone
+#the days left come out of arithmetic: date(1) is only asked what time it is, in the formats posix has, and a date that
+#is not one is an error and never a number
+mkdir clock
+printf '%s\n' '#!/bin/sh' '[ X"${*}" = X"-u +%Y %m %d %H %M %S" ] || { printf "%s\n" "date: ${*}" >> asked.date; exit 1; }' 'printf "%s\n" "${NOW}"' > clock/date
+printf '%s\n' '#!/bin/sh' 'case "${1}" in s_client) printf "%s\n" "-----BEGIN CERTIFICATE-----" "-----END CERTIFICATE-----" ;; *) cat >/dev/null; printf "%s\n" "notBefore=Jan  1 00:00:00 2000 GMT" "notAfter=${END}" ;; esac' > clock/openssl
+chmod +x clock/date clock/openssl
+left() { NOW="${1}" END="${2}" PATH="${PWD}/clock:${PATH}" ssl-check-expiry a.tld > said 2>said.err </dev/null; left="${?}"; }
+for d in '2026 12 08 08 09 09|Jan  8 08:09:09 2027 GMT|31' '2026 12 08 08 09 10|Jan  8 08:09:09 2027 GMT|30' '2027 02 28 00 00 00|Mar  1 00:00:00 2027 GMT|1' '2028 02 28 00 00 00|Mar  1 00:00:00 2028 GMT|2' '2000 02 28 00 00 00|Mar  1 00:00:00 2000 GMT|2' '2100 02 28 00 00 00|Mar  1 00:00:00 2100 GMT|1' '2026 12 31 23 59 59|Jan  1 00:00:00 2027 GMT|0' '2026 01 01 00 00 00|Dec 31 23:59:59 2050 GMT|9130' '2026 12 16 12 00 00|Dec 15 12:00:00 2026 GMT|-1' '2026 12 16 12 00 00|Feb 29 12:00:00 2024 GMT|-1021'; do now="${d%%|*}"; end="${d#*|}"; end="${end%|*}"; left "${now}" "${end}"; test X"$(sed 's/.* in: //' said said.err)" = X"${d##*|} days" || { printf "%s\n" "${d}: $(cat said said.err)"; exit 1; }; done
+for end in "" "Foo  1 00:00:00 2027 GMT" "anF  1 00:00:00 2027 GMT" "Jan  1 2027" "Jan 32 00:00:00 2027 GMT" "Jan  1 24:00:00 2027 GMT" "2027-01-01 00:00:00Z"; do left "2026 12 08 08 09 09" "${end}"; test X"${left}" = X"1" && test ! -s said && test X"$(cat said.err)" = X"a.tld: cannot read the expiration date of its certificate: '${end}'" || { printf "%s\n" "${end}: $(cat said said.err)"; exit 1; }; done
+test ! -e asked.date
+@end
+
+@begin{ssl-get-cert}
+ssl-get-cert; test X"${?}"                      = X"1"
+ssl-get-cert -h; test X"${?}"                   = X"0"
+ssl-get-cert --cui; test X"${?}"                = X"1"
+test X"$(ssl-get-cert -h | head -1)"            = X"Usage: ssl-get-cert domain.tld"
+test X"$(ssl-get-cert --cui 2>&1 | head -1)"    = X"ssl-get-cert: unrecognized option '--cui'"
+#three hosts of our own: one speaks tls, one takes the call and says nothing, and one never takes it, with its queue full.
+#An openssl of our own sends port 443 to the one in PORT and a sleep of our own makes ten seconds NAP, and both say who they were
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout key.pem -out cert.pem -days 30 -subj /CN=localhost 2>/dev/null
+printf '%s\n' 'import socket, ssl, time' 'def host(n):' '    s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(n); return s' 'tls, mute, full = host(5), host(5), host(0)' 'calls = [socket.socket() for n in range(4)]' 'for c in calls: c.setblocking(False); c.connect_ex(full.getsockname())' 'time.sleep(0.1)' 'print(*[h.getsockname()[1] for h in (tls, mute, full)], flush=True)' 'ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain("cert.pem", "key.pem")' 'while True:' '    try:' '        c = ctx.wrap_socket(tls.accept()[0], server_side=True); c.recv(1); c.close()' '    except OSError: pass' > hosts.py
+python3 hosts.py > ports 2>hosts.log & hosts="${!}"
+trap 'kill "${hosts}" 2>/dev/null' EXIT
+i="0"; until [ -s ports ] || [ "${i}" -ge "50" ]; do i="$((i + 1))"; sleep 0.1; done; test -s ports
+read tls mute full < ports
+mkdir fake
+printf '%s\n' '#!/bin/sh' 'PATH="/bin:/usr/bin"; [ X"${1}" = X"s_client" ] || exec openssl "${@}"' 'printf "%s\n" "${3}" >> asked; printf "%s\n" "${$}" >> pids; shift 3; exec openssl s_client -connect "127.0.0.1:${PORT}" "${@}"' > fake/openssl
+printf '%s\n' '#!/bin/sh' 'PATH="/bin:/usr/bin"; printf "%s\n" "${*}" >> naps; printf "%s\n" "${$}" >> pids; exec sleep "${NAP:-${1}}"' > fake/sleep
+chmod +x fake/openssl fake/sleep
+gone() { test -s pids || return 1; for p in $(cat pids); do ! kill -0 "${p}" 2>/dev/null || return 1; done; rm -f pids; }
+ask() { PORT="${1}"; shift; export PORT; PATH="${PWD}/fake:${PATH}" timeout 5 ssl-get-cert "${@}" > said 2>said.err; }
+#a host that answers is not made to wait for the clock, and nothing is left running or said on the way
+ask "${tls}" a.tld; test X"${?}" = X"0"
+cmp -s said cert.pem && test ! -s said.err && gone
+#and a silent one, whichever way it is, is a failure that says so once ten seconds have gone
+NAP="0.5"; export NAP; rm -f naps
+for p in "${mute}" "${full}"; do ask "${p}" a.tld; test X"${?}" = X"1" && test ! -s said && test X"$(cat said.err)" = X"a.tld: no answer in 10 seconds" && gone || exit 1; done
+test X"$(sort -u naps)" = X"10" && test X"$(sort -u asked)" = X"a.tld:443"
+#and one that refuses the call gives no certificate, which is a failure that says so and not an empty answer
+closed="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+ask "${closed}" a.tld; test X"${?}" = X"1" && test ! -s said && test X"$(cat said.err)" = X"a.tld:443: no certificate, the host is unknown, refused the call or does not speak tls" && gone
 @end
 
 @begin{staticus}
@@ -959,6 +1146,7 @@ test X"$(cat foo/bar/rar/XaMTWGfu89iQpJk6)" = X"3"
 @end
 
 @begin{tunnel}
+#@network
 #the keys, the record and what is up are kept under the sandbox, and not under the home of whoever runs this
 XDG_CACHE_HOME="${PWD}/cache"; export XDG_CACHE_HOME
 tunnel; test X"${?}"                                            = X"1"
@@ -1125,6 +1313,7 @@ test -n "$(grep -l "^Forwarding https://" raced.* 2>/dev/null)"
 @end
 
 @begin{uimg}
+#@network
 uimg; test X"${?}"                                 = X"1"
 uimg -h ; test X"${?}"                             = X"0"
 printf "%s" '-h' | uimg; test X"${?}"              = X"0"
@@ -1163,6 +1352,13 @@ printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${*}" >> "${0%/*}/words"' 'case "${*}"
 chmod +x fake2/curl
 test X"$(PATH="${PWD}/fake2:${PATH}" uimg wb.png 2>/dev/null)" = X"https://iili.io/fake.png"
 test X"$(grep -c . fake2/words)"                   = X"2"
+#a host that answers 200 with anything but a link is left behind as well, and when every one does it is a failure that says whom it asked
+mkdir fake3
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${*}" >> "${0%/*}/words"' 'case "${*}" in *http_code*) printf "200" ;; *) printf "%s\n" "<p>down for maintenance</p>" ;; esac' > fake3/curl
+chmod +x fake3/curl
+PATH="${PWD}/fake3:${PATH}" uimg wb.png > said 2>said.err; test X"${?}" = X"1"
+test ! -s said && test X"$(tail -1 said.err)" = X"'wb.png': no site took it ($(uimg -l | tr '\n' ' ' | sed -e 's/ $//'))"
+test X"$(grep -c . fake3/words)"                   = X"5"
 #one link a picture
 test X"$(PATH="${PWD}/fake2:${PATH}" uimg wb.png wb.png 2>/dev/null | wc -l)" = X"2"
 #on the network every site is asked at once, and the first to hand the same picture back passes: one host that works is all
@@ -1245,7 +1441,16 @@ wcd --no-cron >/dev/null 2>err; test X"${?}"                             = X"1"
 grep "cannot read your crontab" err >/dev/null
 test ! -e written
 cmp fake.crontab theirs
+#nor is the once-only suggestion spent on it: it is said on a terminal, the
+#next time the crontab can be read, and then never again
+suggest() { script -qec "wcd --update" /dev/null > said; grep -c 'wcd --cron' said; }
+rm "${WCDHOME}/.nocron"
+test X"$(suggest)"                                                       = X"0"
+test ! -e "${WCDHOME}/.nocron"
 rm sick
+test X"$(suggest)"                                                       = X"1"
+test -f "${WCDHOME}/.nocron"
+test X"$(suggest)"                                                       = X"0"
 #and the half that matters, the one that is sourced. It needs a shell whose "."
 #passes arguments through and this runner is /bin/sh, which is dash here, so it
 #is asked for by name and the rest is skipped where there is none
@@ -1268,6 +1473,7 @@ bash -c '. ../../tools/wcd --nonsense >/dev/null 2>&1'; test X"${?}" = X"1"
 @end
 
 @begin{wget-finder}
+#@network
 wget-finder; test X"${?}"                     = X"1"
 wget-finder  -h; test X"${?}"                 = X"0"
 printf "%s" '-h' | wget-finder; test X"${?}"  = X"0"
@@ -1281,6 +1487,11 @@ test X"$(wget-finder 2>&1 | head -1)"         = X"Usage: wget-finder [OPTION]...
 test X"$(wget-finder -h | head -1)"           = X"Usage: wget-finder [OPTION]... FILE:CHECKSUM..."
 test X"$(printf "%s" '--help' | wget-finder | head -1)" = X"Usage: wget-finder [OPTION]... FILE:CHECKSUM..."
 test X"$(wget-finder --cui 2>&1|head -1)"     = X"wget: unrecognized option '--cui'"
+test X"$(wget-finder -O 2>&1|head -1)"        = X"Option '-O' requires a parameter"
+test X"$(wget-finder -O -q 2>&1|head -1)"     = X"Option '-O' requires a parameter"
+wget-finder -O 2>/dev/null; test X"${?}"      = X"1"
+test X"$(wget-finder --checksum 2>&1|head -1)" = X"Option '--checksum' requires a parameter"
+wget-finder --checksum 2>/dev/null; test X"${?}" = X"1"
 test X"$(wget-finder --search-engine cui | head -1)"    = X""
 test X"$(wget-finder --search-engine cui 2>&1|head -1)" = X"wget-finder: 'cui' is not a recognized search engine"
 wget-finder libssh2-1.3.0.tar.gz:cui; test X"${?}" = X"1"
@@ -1292,8 +1503,7 @@ WGET_FINDER_ENGINES='zz=http://127.0.0.1:9/?q=%s' wget-finder --list-search-engi
 wget-finder --list-search-engine | grep -qx "zz"; test X"${?}" = X"1"
 WGET_FINDER_ENGINES='zz=http://127.0.0.1:9/?q=%s' wget-finder --search-engine zz --list-links libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709; test X"${?}" = X"1"
 wget-finder --search-engine zz --list-links libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709 2>&1 | grep -q "not a recognized search engine"
-wget-finder --list-search-engine | grep -qx "brave"
-wget-finder --list-search-engine | grep -qx "mmnt"
+test X"$(wget-finder --list-search-engine | tr '\n' ' ')" = X"brave duckduckgo freebsd "
 
 #%s becomes the file being looked for. Asserted against a wget of our own that
 #records what it was asked for, so the claim is about the url that goes out
@@ -1302,48 +1512,76 @@ printf "#!/bin/sh\\nprintf \"%%s\\\\n\" \"\${*}\" >> asked.txt\\n" > wget && chm
 PATH=".:${PATH}" WGET_FINDER_ENGINES='zz=http://engine.invalid/?q=%s' wget-finder --search-engine zz --list-links zlib-1.3.tar.gz:00000000000000000000000000000000 >/dev/null 2>&1; :
 grep -q "q=zlib-1.3.tar.gz" asked.txt
 grep -q "q=%s" asked.txt; test X"${?}" = X"1"
+#and -O - is still the standard output
+PATH=".:${PATH}" wget-finder -O - http://host.invalid/f
+tail -1 asked.txt | grep -q -x -e '-t 3 -T 10 -O -  *http://host.invalid/f'
 rm -f wget asked.txt
 
-#and the live half, which depends on companies this repository does not own.
-#A search engine that stops answering is not a defect in wget-finder, so these
-#report rather than fail: the assertion is that SOME engine still finds links,
-#and each one is still exercised so a crash in an extractor is caught
-#one line per statement: the runner appends '|| exit 1' to every line it reads,
-#which turns any multi-line shell construct into a syntax error
-for e in $(wget-finder --list-search-engine); do n="$(wget-finder --search-engine "${e}" --list-links zlib-1.3.tar.gz:00000000000000000000000000000000 2>/dev/null | wc -l)"; printf "%s: %s links\\n" "${e}" "${n}" >&2; [ "${n}" -gt "0" ] && alive="${alive} ${e}"; done; :
-[ -n "${alive}" ] || printf "%s\\n" "warning: no search engine returned links" >&2; :
+#every engine is asked in turn, and what one does wrong leaves its turn to the next. A server of our own plays them: one
+#is silent, one answers 429, one a page with nothing in it, one links that are all bad - silent, refused, missing and with
+#somebody else's file - and one the file. The built in ones are kept off the network, and refuse
+mkdir turns && mkdir turns/tmp turns/bin && cd turns
+printf '%s\n' '#!/bin/sh' 'case "${*}" in' '    *brave.com*|*duckduckgo.com*|*freebsd.org*) exit 4 ;;' 'esac' 'PATH="/bin:/usr/bin"; exec wget "${@}"' > bin/wget
+chmod +x bin/wget
+printf '%s\n' 'import http.server, time' 'class H(http.server.BaseHTTPRequestHandler):' '    def do_GET(self):' '        p = self.path; me = "http://localhost:%d" % self.server.server_port' '        with open("asked", "a") as f: f.write(p + "\n")' '        if "silent" in p: time.sleep(60)' '        links = []' '        if p.startswith("/badlinks?"): links = [me + "/silent/x", "http://localhost:9/x", me + "/missing/x", me + "/wrong/x"]' '        if p.startswith("/dead?"): links = [me + "/silent%d/x" % n for n in range(6)]' '        if p.startswith("/good?"): links = [me + "/files/x"]' '        body = "<p>nothing here</p>" + "".join("<a href=\"%s\">x</a>\n" % l for l in links)' '        if p.startswith("/files/"): body = "o@o " + p.split("/")[-1] + "\n"' '        self.send_response(429 if p.startswith("/busy") else 404 if p.startswith("/missing") else 200); self.end_headers(); self.wfile.write(body.encode())' 's = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); print(s.server_port, flush=True); s.serve_forever()' > server.py
+python3 server.py > port 2>server.log & turns="${!}"
+trap 'kill "${turns}" 2>/dev/null' EXIT
+i="0"; until [ -s port ] || [ "${i}" -ge "50" ]; do i="$((i + 1))"; sleep 0.2; done; test -s port
+here="http://127.0.0.1:$(cat port)"; bad="silent=${here}/silent?q=%s refused=http://127.0.0.1:9/?q=%s busy=${here}/busy?q=%s empty=${here}/empty?q=%s badlinks=${here}/badlinks?q=%s"
+turn() { WGET_FINDER_TIMEOUT="1" TMPDIR="${PWD}/tmp" PATH="${PWD}/bin:../${PATH}" wget-finder "${@}"; }
+one="$(printf 'o@o one.tar.gz\n' | openssl dgst -md5 | awk '{print $NF}')"; two="$(printf 'o@o two.tar.gz\n' | openssl dgst -md5 | awk '{print $NF}')"
+#whichever of the bad ones goes first, the file comes from the one that has it
+for e in silent refused busy empty badlinks; do turn --clean-cache >/dev/null; rm -f one.tar.gz; WGET_FINDER_ENGINES="${bad} good=${here}/good?q=%s" turn --search-engine "${e}" "one.tar.gz:${one}" >/dev/null 2>&1 && test X"$(cat one.tar.gz)" = X"o@o one.tar.gz" || { printf "%s\n" "${e} was not left behind"; exit 1; }; done
+#and when all of them are bad it is a failure that says whom it asked
+turn --clean-cache >/dev/null; rm -f one.tar.gz asked; WGET_FINDER_ENGINES="${bad}" turn "one.tar.gz:${one}" > said 2>&1; test X"${?}" = X"1"
+test ! -f one.tar.gz
+test X"$(tail -1 said)" = X"'one.tar.gz': no engine found it (brave duckduckgo freebsd silent refused busy empty badlinks)"
+for e in '/silent?' '/busy?' '/empty?' '/badlinks?' /silent/one /missing/one /wrong/one; do grep -q -F -e "${e}" asked || { printf "%s\n" "${e} was not asked"; exit 1; }; done
+#an engine whose links are all dead has seconds to show one that is not: of these six only the first is waited for
+rm -f asked; WGET_FINDER_PATIENCE="1" WGET_FINDER_ENGINES="dead=${here}/dead?q=%s" turn "one.tar.gz:${one}" >/dev/null 2>&1; test X"${?}" = X"1"
+test X"$(grep -c '^/silent' asked)" = X"1"
+#two archives are two files, or one when -O names it
+WGET_FINDER_ENGINES="good=${here}/good?q=%s" turn --search-engine good "one.tar.gz:${one}" "two.tar.gz:${two}"
+test X"$(cat one.tar.gz two.tar.gz)" = X"$(printf 'o@o one.tar.gz\no@o two.tar.gz')"
+rm -f one.tar.gz two.tar.gz; WGET_FINDER_ENGINES="good=${here}/good?q=%s" turn --search-engine good -O file "one.tar.gz:${one}" "two.tar.gz:${two}"
+test X"$(cat file)" = X"$(printf 'o@o one.tar.gz\no@o two.tar.gz')" && test ! -f one.tar.gz && test ! -f two.tar.gz
+kill "${turns}"; cd ..
+#every download has a time limit, with a checksum or without one, and a limit given by hand comes after it and wins
+mkdir fake
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${*}" >> "${0%/*}/words"' 'exit 4' > fake/wget
+chmod +x fake/wget
+PATH="${PWD}/fake:${PATH}" wget-finder --checksum a48fefe93507668193135f6aa5f1ed7f -O out http://host.invalid/f; test X"${?}" = X"4"
+PATH="${PWD}/fake:${PATH}" wget-finder -O out http://host.invalid/f; test X"${?}" = X"4"
+PATH="${PWD}/fake:${PATH}" wget-finder -T99 http://host.invalid/f; test X"${?}" = X"4"
+test X"$(grep -c -e '^-t 3 -T 10 ' fake/words)" = X"3"
+grep -q -e '^-t 3 -T 10 -T99 ' fake/words
+#the checksum of a download is checked against a server of our own: it is wget-finder that is asked here, not a mirror
+mkdir www; printf "o@o\n" > www/o.rpm; sum="$(openssl dgst -md5 www/o.rpm | awk '{print $2}')"
+python3 -u -m http.server 0 --bind 127.0.0.1 --directory www > served 2>&1 & server="${!}"
+trap 'kill "${server}" 2>/dev/null' EXIT
+port=""; i="0"; until [ -n "${port}" ] || [ "${i}" -ge "50" ]; do port="$(sed -n -e 's/.* port \([0-9][0-9]*\).*/\1/p' served | sed -e 1q)"; i="$((i + 1))"; sleep 0.2; done; test -n "${port}"
+wget-finder --checksum a48fefe93507668193135f6aa5f1ed77 -O o.rpm "http://127.0.0.1:${port}/o.rpm" || :
+test ! -f o.rpm
+wget-finder --checksum a48fefe93507668193135f6aa5f1ed77 --keep-wrong-file -O o.rpm "http://127.0.0.1:${port}/o.rpm" || :
+test   -f o.rpm && rm -rf o.rpm
+wget-finder --checksum "${sum}" -O o.rpm "http://127.0.0.1:${port}/o.rpm"
+test   -f   o.rpm && cmp -s www/o.rpm o.rpm
+#and the live half. There always has to be one engine that answers: none of them is a defect here when it stops, and this is
+#red when all of them have, so that they get looked at. The cache is this run's own and empty, or it would answer for them.
+#What each knows is asked at once and reported: an engine is asked twice in a run, and one that counts requests notices
+TMPDIR="${PWD}/cache"; export TMPDIR; mkdir "${TMPDIR}"; WGET_FINDER_TIMEOUT="5"; export WGET_FINDER_TIMEOUT
+pids=""; for e in $(wget-finder --list-search-engine); do timeout 10 wget-finder --search-engine "${e}" --list-links libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709 > "links.${e}" 2>/dev/null & pids="${pids} ${!}"; done; wait ${pids}; :
+for e in $(wget-finder --list-search-engine); do printf "%s: %s links\n" "${e}" "$(grep -c . "links.${e}")" >&2; done
+wget-finder libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709
+test X"$(openssl dgst -md5 libssh2-1.3.0.tar.gz | awk '{print $2}')" = X"6425331899ccf1015f1ed79448cb4709"
+#found once it is in the cache, where every kind of checksum finds it again
+for c in d342e06abe38a29b1bbb9c58d50dd093eab0bee9 9de377854202f033bfb57ce4f95194a2b1283d45fb243b5e7dca30e058f40f9c e2f5f8175ff5b950766328d106c6c420e08ec04f325d862ddfb03fc4535e1ce16b8d76390aad322659d9abe60f054ca9bc12b52f96dbf10e4f992832ac8554a7; do rm -f libssh2-1.3.0.tar.gz; wget-finder "libssh2-1.3.0.tar.gz:${c}" && test -s libssh2-1.3.0.tar.gz || exit 1; done
+wget-finder --search-engine brave -O libssh.tar.gz libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709
+test X"$(openssl dgst -md5 libssh.tar.gz | awk '{print $2}')" = X"6425331899ccf1015f1ed79448cb4709"
+rm -rf *.tar.gz; unset WGET_FINDER_TIMEOUT
 
 test X"$(wget-finder libssh2-1.3.0.tar.gz:cui  | head -1)" = X""
 test X"$(wget-finder libssh2-1.3.0.tar.gz:cui 2>&1 | head -1)" = X"Warning: 'libssh2-1.3.0.tar.gz:cui' is an invalid FILE:CHECKSUM pair, skipping..."
-wget-finder libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709; test -f "libssh2-1.3.0.tar.gz" || :
-test X"$(openssl dgst -md5 libssh2-1.3.0.tar.gz | awk '{print $2}')" = X"6425331899ccf1015f1ed79448cb4709" || :
-rm -rf libssh2-1.3.0.tar.gz
-wget-finder libssh2-1.3.0.tar.gz:d342e06abe38a29b1bbb9c58d50dd093eab0bee9 && test -f "libssh2-1.3.0.tar.gz" || :
-test X"$(openssl dgst -md5 libssh2-1.3.0.tar.gz | awk '{print $2}')" = X"6425331899ccf1015f1ed79448cb4709" || :
-rm -rf libssh2-1.3.0.tar.gz
-wget-finder libssh2-1.3.0.tar.gz:9de377854202f033bfb57ce4f95194a2b1283d45fb243b5e7dca30e058f40f9c && test -f "libssh2-1.3.0.tar.gz" || :
-test X"$(openssl dgst -md5 libssh2-1.3.0.tar.gz | awk '{print $2}')" = X"6425331899ccf1015f1ed79448cb4709" || :
-rm -rf libssh2-1.3.0.tar.gz
-wget-finder libssh2-1.3.0.tar.gz:e2f5f8175ff5b950766328d106c6c420e08ec04f325d862ddfb03fc4535e1ce16b8d76390aad322659d9abe60f054ca9bc12b52f96dbf10e4f992832ac8554a7 && test -f "libssh2-1.3.0.tar.gz" || :
-test X"$(openssl dgst -md5 libssh2-1.3.0.tar.gz | awk '{print $2}')" = X"6425331899ccf1015f1ed79448cb4709" || :
-wget-finder --search-engine brave -O libssh.tar.gz libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709; test -f libssh.tar.gz || :
-test X"$(openssl dgst -md5 libssh.tar.gz | awk '{print $2}')" = X"6425331899ccf1015f1ed79448cb4709" || :
-rm -rf *.tar.gz
-#two archives, and finding either of them is what proves the search works: each
-#is tried on every engine before it counts as missing, and whether a given one is
-#indexed anywhere this week is up to the engines
-wget-finder libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709 libssh2-1.4.0.tar.gz:ee670161d8c5dff93ae84a3f34f15669 || :
-test -f libssh2-1.3.0.tar.gz || test -f libssh2-1.4.0.tar.gz
-rm -rf *.tar.gz
-wget-finder -O file libssh2-1.3.0.tar.gz:6425331899ccf1015f1ed79448cb4709 libssh2-1.4.0.tar.gz:ee670161d8c5dff93ae84a3f34f15669 || :
-test -f file && test ! -f libssh2-1.3.0.tar.gz && test ! -f libssh2-1.4.0.tar.gz
-
-wget-finder --checksum a48fefe93507668193135f6aa5f1ed77 -O killramdisk-1.0-2.i386.rpm http://mirrors.mit.edu/kernel/dist/superrescue/v1/RPMS/killramdisk-1.0-2.i386.rpm || :
-test ! -f killramdisk-1.0-2.i386.rpm
-wget-finder --checksum a48fefe93507668193135f6aa5f1ed77 --keep-wrong-file -O killramdisk-1.0-2.i386.rpm http://mirrors.mit.edu/kernel/dist/superrescue/v1/RPMS/killramdisk-1.0-2.i386.rpm || :
-test   -f killramdisk-1.0-2.i386.rpm && rm -rf killramdisk-1.0-2.i386.rpm
-wget-finder --checksum a48fefe93507668193135f6aa5f1ed7f -O killramdisk-1.0-2.i386.rpm http://mirrors.mit.edu/kernel/dist/superrescue/v1/RPMS/killramdisk-1.0-2.i386.rpm
-test   -f   killramdisk-1.0-2.i386.rpm
 @end
 
 @begin{whats}
@@ -1360,6 +1598,17 @@ test X"$(whats -h | head -1)"                       = X"Usage: whats word ..."
 test X"$(printf "%s" '--help' | whats | head -1)"   = X"Usage: whats word ..."
 test X"$(whats --cui | head -1)"                    = X""
 test X"$(whats --cui 2>&1|head -1)"                 = X"whats: unrecognized option '--cui'"
+@end
+
+@begin{x-launcher}
+x-launcher; test X"${?}"                = X"1"
+x-launcher -h; test X"${?}"             = X"0"
+test X"$(x-launcher -h | head -1)"      = X"Usage: x-launcher [OPTION] CMD ..."
+#an option is not the parameter of the one before it, or it would be taken off the arguments twice
+for o in -x --xserver -w --wm; do test X"$(x-launcher "${o}" -q 2>&1 | head -1)" = X"Option '${o}' requires a parameter" || exit 1; done
+#and a parameter still is, with the dashes of its own further in
+test X"$(x-launcher -x 'no-such-server -ac' -q true 2>&1|head -1)" = X"Unable to find 'no-such-server'. Aborting."
+test X"$(x-launcher -x sh -w no-such-wm true 2>&1|head -1)" = X"Unable to find 'no-such-wm'. Aborting."
 @end
 
 @begin{code-freeze}

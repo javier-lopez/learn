@@ -52,11 +52,63 @@ false
 EOD
 [ -f "${sd}/tests/tools.db" ] || exit 1
 
+#blocks on the network are another database, next to a copy of the same runner:
+#meet and here each wait for the other, which only ends well if they overlap
+net="${sd}/net"
+mkdir -p "${net}/tools" "${net}/tests" || exit 1
+cp "${runner}" "${net}/tests/tools.sh"                                 || exit 1
+for t in meet here bad worse stuck own other; do
+    printf "%s\\n" '#!/bin/sh' 'exit 0' > "${net}/tools/${t}"          || exit 1
+    chmod 755 "${net}/tools/${t}"                                      || exit 1
+done
+
+cat > "${net}/tests/tools.db" <<'EOD'
+@begin{meet}
+#@network
+: > "${PREFIX_TEST_OUT}.meet"
+i="0"; until [ -f "${PREFIX_TEST_OUT}.here" ] || [ "${i}" -ge "50" ]; do i="$((i + 1))"; sleep 0.1; done; test -f "${PREFIX_TEST_OUT}.here"
+@end
+@begin{here}
+: > "${PREFIX_TEST_OUT}.here"
+i="0"; until [ -f "${PREFIX_TEST_OUT}.meet" ] || [ "${i}" -ge "50" ]; do i="$((i + 1))"; sleep 0.1; done; test -f "${PREFIX_TEST_OUT}.meet"
+@end
+@begin{bad}
+#@network
+echo bad-1; sleep 0.2; echo bad-2; sleep 0.2; echo bad-3
+false
+@end
+@begin{worse}
+#@network
+echo worse-1; sleep 0.2; echo worse-2; sleep 0.2; echo worse-3
+false
+@end
+@begin{stuck}
+#@network
+timeout 60 sleep 60 & left="${!}"
+trap 'kill "${left}"' EXIT
+printf "%s %s" "${$}" "${left}" > "${PREFIX_TEST_OUT}.pids"
+sleep 60
+@end
+@begin{own}
+#@network
+echo own > "${HOME}/x"; echo own > "${TMPDIR}/x"; echo own > x; sleep 0.3
+test X"$(cat "${HOME}/x" "${TMPDIR}/x" x | tr '\n' ' ')" = X"own own own "
+test -z "${DISPLAY}"
+@end
+@begin{other}
+#@network
+echo other > "${HOME}/x"; echo other > "${TMPDIR}/x"; echo other > x; sleep 0.3
+test X"$(cat "${HOME}/x" "${TMPDIR}/x" x | tr '\n' ' ')" = X"other other other "
+@end
+EOD
+[ -f "${net}/tests/tools.db" ] || exit 1
+
 failed="0"
 passed="0"
 ran="0"
 why=""
 upto=""
+at="${sd}/tests"
 
 #every run below is that copy of the runner, started from the directory it
 #expects, with what it is told to stop at passed the way a user passes it. Its
@@ -68,7 +120,7 @@ run() {
         unset TESTS_UPTO
     fi
     rm -f "${PREFIX_TEST_OUT}"
-    ( cd "${sd}/tests" && sh tools.sh "${@}" > "${sd}/out" 2>"${sd}/err" )
+    ( cd "${at}" && sh tools.sh "${@}" > "${sd}/out" 2>"${sd}/err" )
     rc="${?}"
     out="$(cat "${sd}/out")"
     err="$(cat "${sd}/err")"
@@ -295,15 +347,81 @@ t_prefix_several_tools() {
     is nothing_ran "$(reached)" ""
 }
 
+#a block on the network is already waiting while the rest run
+t_network_overlaps() {
+    at="${net}/tests"; rm -f "${PREFIX_TEST_OUT}".*
+    run meet here                                                      || return 1
+    is status "${rc}" "0"                                              || return 1
+    has meet "${out}" '^meet \.* ok$'                                  || return 1
+    has here "${out}" '^here \.* ok$'                                  || return 1
+    is result "$(line '$')" "OK: passed: 2/2"
+}
+
+#one that fails back there fails the run, and what each of two said at the same
+#time is under its own name, whole and in order
+t_network_failure() {
+    at="${net}/tests"; rm -f "${PREFIX_TEST_OUT}".*
+    run bad here worse meet                                            || return 1
+    is status "${rc}" "1"                                              || return 1
+    has bad "${out}" '^bad \.* FAILED$'                                || return 1
+    is result "$(line '$')" "FAILED: passed: 2/4, failed: 2/4"         || return 1
+    is said "$(printf "%s\\n" "${out}" | sed -n -e 's/^| \([a-z]*-[0-9]\)$/\1/p' | tr '\n' ' ')" \
+        "bad-1 bad-2 bad-3 worse-1 worse-2 worse-3 "                   || return 1
+    is under "$(printf "%s\\n" "${out}" | sed -n -e '/^bad /,/^+-*$/p' | grep -c 'worse-')" "0"
+}
+
+#two at once do not find each other's files, at home or in the temporary one
+t_network_apart() {
+    at="${net}/tests"
+    run own other                                                      || return 1
+    is status "${rc}" "0"                                              || return 1
+    is left "$(ls -d "${at}"/test.sd* 2>/dev/null)" ""
+}
+
+#gone is for both of a block's: its shell, and what it left in a group apart
+gone() {
+    for pid in $(cat "${PREFIX_TEST_OUT}.pids"); do
+        kill -0 "${pid}" 2>/dev/null || continue
+        why="${why}${why:+; }${1}: ${pid} is still running"; return 1
+    done
+}
+
+#one that never ends is ended, and it is a failure with its name on it
+t_network_time() {
+    command -v timeout >/dev/null 2>&1 || return 0
+    at="${net}/tests"; rm -f "${PREFIX_TEST_OUT}".*
+    TESTS_NETWORK_LIMIT="1"; export TESTS_NETWORK_LIMIT
+    run stuck own; unset TESTS_NETWORK_LIMIT
+    is status "${rc}" "1"                                              || return 1
+    has stuck "${out}" '^stuck \.* FAILED$'                            || return 1
+    has why "${out}" '^| stuck ran out of time: it had not ended after 1 seconds$' || return 1
+    has own "${out}" '^own \.* ok$'                                    || return 1
+    gone after
+}
+
+#and a run that is interrupted takes them with it
+t_network_interrupted() {
+    at="${net}/tests"; rm -f "${PREFIX_TEST_OUT}".*
+    ( cd "${at}" && exec sh tools.sh stuck > "${sd}/out" 2>"${sd}/err" ) & it="${!}"
+    i="0"; until [ -s "${PREFIX_TEST_OUT}.pids" ] || [ "${i}" -ge "50" ]; do i="$((${i} + 1))"; sleep 0.1; done
+    kill "${it}"; wait "${it}"
+    is status "${?}" "130"                                             || return 1
+    gone after                                                         || return 1
+    is left "$(ls -d "${at}"/test.sd* 2>/dev/null)" ""
+}
+
 printf "%s\\n\\n" "Info - running ${runner} tests:"
 
 for t in t_whole t_whole_unmarked t_several t_several_one_argument t_list \
          t_list_unmarked t_list_several t_prefix t_prefix_first t_prefix_last \
          t_prefix_says_so t_prefix_failure t_prefix_unknown t_unknown_tool \
          t_unknown_tool_in_list t_unknown_among_several t_all \
-         t_prefix_one_tool t_prefix_several_tools; do
+         t_prefix_one_tool t_prefix_several_tools t_network_overlaps \
+         t_network_failure t_network_apart t_network_time \
+         t_network_interrupted; do
     why=""
     upto=""
+    at="${sd}/tests"
     printf "%s\\n" "${t} ........................" | awk '{ printf("%s ", substr($0, 0, 25)); }'
     if "${t}"; then
         passed="$((${passed} + 1))"

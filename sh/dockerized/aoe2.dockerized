@@ -16,7 +16,7 @@ export MD5SUM="8443d46c729501ebb97055a710151f2e"
 
 if [ ! -f "${BIN}" ]; then
     if [ ! -f "${WINEPREFIX}.tar" ]; then
-        wget -nc "${ARCHIVE}" -O "${WINEPREFIX}.tar"
+        wget -t 3 -T 30 -nc "${ARCHIVE}" -O "${WINEPREFIX}.tar"
         local_md5sum="$(md5sum "${WINEPREFIX}.tar" | awk '{print $1}')"
         test X"${local_md5sum}" == X"${MD5SUM}" || {
             printf "%s\\n" "Archive '${WINEPREFIX}.tar' (${local_md5sum}) doesn't match sum: ${MD5SUM}"

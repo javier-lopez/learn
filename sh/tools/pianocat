@@ -8,7 +8,7 @@
 
 #TODO 17-03-2015 10:59 >> add support for arpegios "A1~A4~A7"
 
-VERSION="2026.09.12-23:15"
+VERSION="2026.12.16-21:17"
 
 TITLE="$(printf "%s" \
 "_______________________________________________
@@ -385,7 +385,7 @@ _update() { #replace this file with the one in the repo, when that one is newer
     #the rename is atomic because it never crosses a filesystem. The
     #certificate is checked and curl is told to fail on a 404 instead of
     #handing over the error page. stderr is left alone so you read why it failed
-    _u__new="$(wget -q -O- "${_u__url}" || curl -fsS "${_u__url}")" || { \
+    _u__new="$(wget -q -t 3 -T 10 -O- "${_u__url}" || curl --connect-timeout 10 --max-time 60 -fsS "${_u__url}")" || { \
         printf "%s\\n" \
         "ERROR: Failed to fetch update, please try later or update manually" >&2
         return 1; }
@@ -460,6 +460,9 @@ for arg in "${@}"; do #parse options
         -q|--quiet) quiet="1" && shift ;;
         '-b'|'--beat')
             if [ "${#}" -gt "1" ]; then
+                case "${2}" in
+                    -*) _die "Option '${arg}' requires a parameter" ;;
+                esac
                 shift; beat="${1}"; [ "${1}" ] && shift
             else
                 _die "Option '${arg}' requires a parameter"
@@ -468,6 +471,9 @@ for arg in "${@}"; do #parse options
         --beat*) beat="${1#--beat}"; shift ;;
         '-s'|'--sound')
             if [ "${#}" -gt "1" ]; then
+                case "${2}" in
+                    -*) _die "Option '${arg}' requires a parameter" ;;
+                esac
                 shift; sound="${1}"; [ "${1}" ] && shift
             else
                 _die "Option '${arg}' requires a parameter"
@@ -478,6 +484,9 @@ for arg in "${@}"; do #parse options
         -ss) sound="static" ; shift ;;
         '-d'|'--directory')
             if [ "${#}" -gt "1" ]; then
+                case "${2}" in
+                    -*) _die "Option '${arg}' requires a parameter" ;;
+                esac
                 shift; directory="${1}"; [ "${1}" ] && shift
             else
                 _die "Option '${arg}' requires a parameter"
@@ -486,6 +495,9 @@ for arg in "${@}"; do #parse options
         --directory*) directory="${1#--directory}"; shift ;;
         '-c'|'--collection')
             if [ "${#}" -gt "1" ]; then
+                case "${2}" in
+                    -*) _die "Option '${arg}' requires a parameter" ;;
+                esac
                 shift; collection="${1}"; [ "${1}" ] && shift
             else
                 _die "Option '${arg}' requires a parameter"
@@ -494,6 +506,9 @@ for arg in "${@}"; do #parse options
         --collection*) collection="${1#--collection}"; shift ;;
         -f|--format)
             if [ "${#}" -gt "1" ]; then
+                case "${2}" in
+                    -*) _die "Option '${arg}' requires a parameter" ;;
+                esac
                 shift; format="${1}"; [ "${1}" ] && shift
             else
                 _die "Option '${arg}' requires a parameter"

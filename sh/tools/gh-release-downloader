@@ -6,7 +6,7 @@
 #gh-release-downloader yudai/gotty
 #gotty_linux_amd64.tar.gz
 
-VERSION="2018.01.22-15:02"
+VERSION="2026.12.16-22:59"
 SRC_URL="https://raw.githubusercontent.com/javier-lopez/learn/master/sh/tools/"
 
 _usage() {
@@ -102,7 +102,7 @@ _update() { #replace this file with the one in the repo, when that one is newer
     #the rename is atomic because it never crosses a filesystem. The
     #certificate is checked and curl is told to fail on a 404 instead of
     #handing over the error page. stderr is left alone so you read why it failed
-    _u__new="$(wget -q -O- "${_u__url}" || curl -fsS "${_u__url}")" || { \
+    _u__new="$(wget -q -t 3 -T 10 -O- "${_u__url}" || curl --connect-timeout 10 --max-time 60 -fsS "${_u__url}")" || { \
         printf "%s\\n" \
         "ERROR: Failed to fetch update, please try later or update manually" >&2
         return 1; }
@@ -288,13 +288,14 @@ _checksum() {
 }
 
 _fetch() {
+    #a release has no known size: the limit is on silence, not on the whole
     if [ -z "${retriever_bin}" ]; then
         if command -v "wget" >/dev/null 2>&1; then
-            retriever_bin="wget -q -O-"
+            retriever_bin="wget -q -t 3 -T 30 -O-"
         elif command -v "curl" >/dev/null 2>&1; then
-            retriever_bin="curl -k -s -L"
+            retriever_bin="curl --connect-timeout 10 --speed-limit 1 --speed-time 30 -k -s -L"
         elif command -v "fetch" >/dev/null 2>&1; then
-            retriever_bin="fetch"
+            retriever_bin="fetch -T 30"
         else
             printf "%s\\n" "install either 'wget', 'curl' or 'fetch' to run this program" >&2
             exit 1
@@ -453,7 +454,7 @@ _gh_release_downloader() {
 }
 
 PROGNAME="$(_basename "${0}")"
-tmpdir="/tmp/${PROGNAME}"
+tmpdir="${TMPDIR:-/tmp}/${PROGNAME}"
 
 if [ ! -t 0 ]; then
     #there is input comming from pipe or file, add it to the end of $@
@@ -549,7 +550,7 @@ for arg in "${@}"; do #parse options
                     fi
                     ;;
                 -r*) release_pattern="${1#-r}"; shift ;;
-                --output*) release_pattern="${1#--release}"; shift ;;
+                --release*) release_pattern="${1#--release}"; shift ;;
             esac
             ;;
 

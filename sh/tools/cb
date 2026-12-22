@@ -7,7 +7,7 @@
 #$ date | cb #content is written to the system clipboard as well
 #Thu Jul  6 21:24:30 CDT 2017
 
-VERSION="2017.07.06-21:25"
+VERSION="2026.12.16-19:18"
 
 _usage() {
     printf "%s\\n" "Usage: ${PROGNAME} [options]... [clipboard]..."
@@ -85,7 +85,7 @@ _update() { #replace this file with the one in the repo, when that one is newer
     #the rename is atomic because it never crosses a filesystem. The
     #certificate is checked and curl is told to fail on a 404 instead of
     #handing over the error page. stderr is left alone so you read why it failed
-    _u__new="$(wget -q -O- "${_u__url}" || curl -fsS "${_u__url}")" || { \
+    _u__new="$(wget -q -t 3 -T 10 -O- "${_u__url}" || curl --connect-timeout 10 --max-time 60 -fsS "${_u__url}")" || { \
         printf "%s\\n" \
         "ERROR: Failed to fetch update, please try later or update manually" >&2
         return 1; }

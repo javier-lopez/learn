@@ -10,7 +10,7 @@
 #Usage of the works is permitted provided that this instrument is retained with the works, so that any entity that uses the works is notified of this instrument.
 #DISCLAIMER: THE WORKS ARE WITHOUT WARRANTY.
 
-VERSION="2026.09.12-23:15"
+VERSION="2026.12.16-22:58"
 
 _usage() {
     printf "%s\\n" "Usage: ${PROGNAME} [options] [pattern]"
@@ -140,8 +140,8 @@ User-Agent: gupnp-av-cp GSSDP/0.12.1\r\n'
     for _lservers__result in $(printf "%s\\n" "${_lservers__results}" | \
         awk '/http/' | ${sed} 's,.*http:,http:,'); do
         _lservers__friendly_name="$(printf "%s\\n"  \
-            "$(curl -s  "${_lservers__result}" 2>/dev/null  || \
-            wget -q -O- "${_lservers__result}" 2>/dev/null)" | \
+            "$(curl --connect-timeout 10 --max-time 60 -s  "${_lservers__result}" 2>/dev/null  || \
+            wget -q -t 3 -T 10 -O- "${_lservers__result}" 2>/dev/null)" | \
             ${sed} 's:</:\n:g' | \
             awk '/<friendlyName/ {gsub(/.*<friendlyName>/,""); print}')"
         _lservers__results="$(printf "%s\\n" "${_lservers__results}"  | \
@@ -196,9 +196,10 @@ _filter_urls_with_title() {
         #awk '{print $0, "-", $1}' |  ${sed} 's,.*http://,http://,'
 }
 
-_fetch_data() {
+_fetch_data() { #a library has no known size: the limit is on silence, not on the whole
     if command -v "curl" >/dev/null 2>&1; then
-        curl -H "${user_agent}"      \
+        curl --connect-timeout 10 --speed-limit 1 --speed-time 30 \
+             -H "${user_agent}"      \
              -H "${accept}"          \
              -H "${content_type}"    \
              -H "${soap_action}"     \
@@ -207,7 +208,8 @@ _fetch_data() {
              -X POST -d "${soap_envelope}" -s "${1}/ctl/ContentDir"
 
     elif wget --help 2>&1 | grep post-data >/dev/null 2>&1; then
-        wget --header="${user_agent}"      \
+        wget -t 3 -T 30                    \
+             --header="${user_agent}"      \
              --header="${accept}"          \
              --header="${content_type}"    \
              --header="${soap_action}"     \
@@ -230,7 +232,7 @@ _fetch_data() {
         header="${header}${soap_envelope}"
 
         printf "%b" "${header}" | \
-            nc "${_fmedia__server%:*}" "${_fmedia__server#*:}"
+            nc -w 30 "${_fmedia__server%:*}" "${_fmedia__server#*:}"
         unset header
     else
         _die "install either 'curl', 'wget' or 'netcat' to browse content"
@@ -243,7 +245,6 @@ _list_media() {
         [ "${_lmedia__servers}" ] || return 127
     else
         _lmedia__servers="${1}:${2}"
-        shift && shift
     fi
     _lmedia__verbose="${3}"
     shift && shift && shift
@@ -338,7 +339,7 @@ _update() { #replace this file with the one in the repo, when that one is newer
     #the rename is atomic because it never crosses a filesystem. The
     #certificate is checked and curl is told to fail on a 404 instead of
     #handing over the error page. stderr is left alone so you read why it failed
-    _u__new="$(wget -q -O- "${_u__url}" || curl -fsS "${_u__url}")" || { \
+    _u__new="$(wget -q -t 3 -T 10 -O- "${_u__url}" || curl --connect-timeout 10 --max-time 60 -fsS "${_u__url}")" || { \
         printf "%s\\n" \
         "ERROR: Failed to fetch update, please try later or update manually" >&2
         return 1; }
@@ -441,8 +442,8 @@ for arg in "${@}"; do #parse options
                 _die "Option '${arg}' requires a parameter"
             fi
             ;;
-        -f*) search_type="${1#-f}"; shift ;;
-        --field*) search_type="${1#--field}"; shift ;;
+        -f*) search_field="${1#-f}"; shift ;;
+        --field*) search_field="${1#--field}"; shift ;;
         -v*) verbose_lvl="verbose" ; shift ;;
         -U|--update)  _update; exit "${?}" ;;
         --version)    printf "%s\\n" "${PROGNAME} ${VERSION}"; exit ;;
@@ -452,15 +453,23 @@ for arg in "${@}"; do #parse options
 done
 
 ### validate options ###
-_check_valid "${server}" ip,http_url || _die "Invalid server IP: '${server}'"
-_check_valid "${port}"   port        || _die "Invalid port: '${port}'"
-[ "${server}" ] && server="http://${server#http://}"
-if _is_int "${server##*:}"; then
-    port="${server##*:}"
-    server="${server%:$port}"
+#the port that comes with the server is taken off before the server is
+#looked at: IP:PORT is not an ip, and it was refused as one
+case "${server}" in
+    http://*) server_url="1" ;;
+esac
+server="${server#http://}"
+case "${server}" in
+    *:*) port="${server##*:}"; server="${server%:*}" ;;
+esac
+if [ -n "${server_url}" ]; then
+    _check_valid "http://${server}" http_url || _die "Invalid server IP: '${server}'"
 else
-    port="${port:-8200}"
+    _check_valid "${server}" ip || _die "Invalid server IP: '${server}'"
 fi
+_check_valid "${port}" port || _die "Invalid port: '${port}'"
+[ "${server}" ] && server="http://${server}"
+port="${port:-8200}"
 ########################
 
 #gnu sed have some issues managing non ascii characters
