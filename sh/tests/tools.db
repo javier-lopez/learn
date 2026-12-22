@@ -627,6 +627,191 @@ pxe && test -d pxe_setup && test -f pxe_setup/menu.c32
 pxe cui && test -d cui && test -f cui/menu.c32
 @end
 
+@begin{rscode-restore}
+#everything here runs against a home, a /proc and a crontab that are files in
+#this sandbox: no window is opened, no real process or crontab is looked at
+HOME="$(pwd)"; export HOME
+unset SHUNDLE_BIN RSCODE_RESTORE_LAUNCHER VSCODE_CWD
+RSCODE_RESTORE_PROC="${HOME}/proc"; export RSCODE_RESTORE_PROC
+RSCODE_RESTORE_WAIT="1"; export RSCODE_RESTORE_WAIT
+SESSIONS="${HOME}/.local/state/rscode-restore/sessions"
+rscode-restore --help >/dev/null; test X"${?}"                = X"0"
+rscode-restore -h >/dev/null; test X"${?}"                    = X"0"
+rscode-restore --bogus 2>/dev/null; test X"${?}"              = X"1"
+rscode-restore --from 2>/dev/null; test X"${?}"               = X"1"
+test X"$(rscode-restore --help | head -1)" = X"Usage: rscode-restore [--dry-run] [--from ID]"
+test X"$(rscode-restore --bogus 2>&1 | head -1)" = X"rscode-restore: unrecognized option '--bogus'"
+#fixtures: ident FOLDER is the id RSCode gives it, known DATA PATH ... is the
+#list of folders it keeps, start PID DATA [ARG] is a running RSCode, and
+#window PID DATA ID is one more window open in it
+ident() { b="$(stat -L -c '%.9W' "${1}")"; case "${b}" in [1-9]*.*) f="${b#*.}"; b="${b%.*}${f%??????}" ;; *) b="" ;; esac; printf "%s%s" "${1}" "${b}" | md5sum | awk '{ print $1 }'; }
+known() { mkdir -p "${1}/Backups"; k="${1}/Backups/workspaces.json"; shift; printf "%s\n" "${@}" | awk 'BEGIN { printf "{\"rootURIWorkspaces\":[],\"folders\":[" } { gsub(/%/, "%25"); gsub(/ /, "%20"); printf "%s{\"folderUri\":\"file://%s\"}", (NR > 1 ? "," : ""), $0 } END { print "],\"emptyWindows\":[]}" }' > "${k}"; }
+start() { p="proc/${1}"; mkdir -p "${p}/fd"; printf "rscode\n" > "${p}/comm"; ln -s "${INSTALL}/rscode" "${p}/exe"; printf "%s (rs) code) S %s 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s 0 0\n" "${1}" "${PARENT:-1}" "${1}77" > "${p}/stat"; printf "rscode\0%s\0" "${3:-.}" > "${p}/cmdline"; printf "A=b\0PATH=%s\0" "${RSPATH:-/nowhere}" > "${p}/environ"; ln -s "${2}/User/globalStorage/state.vscdb" "${p}/fd/9"; }
+window() { ln -s "${2}/User/workspaceStorage/${3}/state.vscdb" "proc/${1}/fd/${3}"; }
+seen() { touch -d "@${1}" "${SESSIONS}"/*-"${2}"-*; }
+snaps() { cat "${SESSIONS}"/*-"${1}"-* | grep -c '^snap'; }
+mkdir -p proc/sys/kernel/random proc/1 bin "inst/bin" work/a "work/b c" "work/100% d" work/gone work/new
+printf "boot-one\n" > proc/sys/kernel/random/boot_id
+printf "systemd\n" > proc/1/comm
+INSTALL="${HOME}/inst"; DATA="${HOME}/.rscode"; A="${HOME}/work/a"; B="${HOME}/work/b c"; D="${HOME}/work/100% d"; G="${HOME}/work/gone"; N="${HOME}/work/new"
+export INSTALL DATA
+known "${DATA}" "${A}" "${B}" "${D}" "${G}" "${N}"
+#a launcher that opens nothing: it writes down what it was asked for and puts
+#the window in the fake /proc, which is where the tool looks for the outcome
+printf "%s\n" '#!/bin/sh' 'for w in "$@"; do :; done' 'printf "%s\n" "$*" >> "${HOME}/launched"' '[ -f "${HOME}/broken" ] && { echo "no display" >&2; exit 3; }' 'b="$(stat -L -c "%.9W" "$w")"; case "$b" in [1-9]*.*) f="${b#*.}"; b="${b%.*}${f%??????}" ;; *) b="" ;; esac' 'i="$(printf "%s%s" "$w" "$b" | md5sum | cut -d" " -f1)"' 'for p in "${HOME}"/proc/[2-9]*; do ln -s "${DATA}/User/workspaceStorage/$i/state.vscdb" "$p/fd/$i"; exit; done' > inst/bin/rscode
+printf "#!/bin/sh\n" > inst/rscode
+chmod +x inst/bin/rscode inst/rscode
+#@section{snapshot}
+#no RSCode, or one with no window yet, records nothing and says nothing; cron
+#gives it no more environment than this
+cronrun() { env -i HOME="${HOME}" PATH=/usr/bin:/bin RSCODE_RESTORE_PROC="${RSCODE_RESTORE_PROC}" /bin/sh ../../tools/rscode-restore --snapshot 2>&1; }
+test X"$(cronrun)"                                            = X""
+start 200 "${DATA}"
+test X"$(cronrun)"                                            = X""
+test X"$(ls "${SESSIONS}")"                                   = X""
+window 200 "${DATA}" "$(ident "${A}")"
+window 200 "${DATA}" "$(ident "${B}")"
+window 200 "${DATA}" "$(ident "${D}")"
+window 200 "${DATA}" "$(ident "${G}")"
+test X"$(cronrun)"                                            = X""
+test X"$(ls "${SESSIONS}")"                                   = X"boot-one-200-20077"
+test X"$(grep -c '^open' "${SESSIONS}"/*)"                    = X"4"
+grep -F "open	${B}" "${SESSIONS}"/* >/dev/null
+grep -F "open	${D}" "${SESSIONS}"/* >/dev/null
+grep -F "launcher	${INSTALL}/bin/rscode" "${SESSIONS}"/* >/dev/null
+#the same windows are not a second entry, only a later last seen time
+seen 1000 200
+cronrun
+test X"$(snaps 200)"                                          = X"1"
+test "$(stat -c %Y "${SESSIONS}"/*)" -gt 1000
+#every window gone is not a list worth keeping over the one there is
+mkdir away; mv proc/200/fd/????????* away/
+cronrun
+test X"$(snaps 200)"                                          = X"1"
+mv away/* proc/200/fd/
+#a process forked off RSCode holds the same files for a moment: not a session
+PARENT="200" start 201 "${DATA}"; window 201 "${DATA}" "$(ident "${A}")"
+cronrun
+test X"$(ls "${SESSIONS}" | wc -l)"                           = X"1"
+rm -r proc/201
+#a window whose folder is not known is said once, and kept in the snapshot
+window 200 "${DATA}" deadbeef00000000
+test X"$(cronrun | grep -c 'deadbeef00000000')"               = X"1"
+test X"$(cronrun)"                                            = X""
+grep 'deadbeef00000000' "${HOME}/.local/state/rscode-restore/log" >/dev/null
+grep '^lost	deadbeef00000000' "${SESSIONS}"/* >/dev/null
+rm proc/200/fd/deadbeef00000000
+cronrun
+test X"$(snaps 200)"                                          = X"3"
+#three snapshots in one second still have three names
+test X"$(awk '$1 == "snap" { print $2 }' "${SESSIONS}"/* | sort -u | wc -l)" = X"3"
+#@section{restore}
+#the machine goes down and comes back: the first window opened by hand starts
+#a session of its own and the list of the one before is still there
+rm -r proc/200; rmdir work/gone
+printf "boot-two\n" > proc/sys/kernel/random/boot_id
+seen 2000 200
+test X"$(rscode-restore --dry-run 2>/dev/null | grep -c '^would open')" = X"3"
+start 300 "${DATA}"; window 300 "${DATA}" "$(ident "${A}")"
+cronrun
+test X"$(ls "${SESSIONS}" | wc -l)"                           = X"2"
+rscode-restore --dry-run > out 2>/dev/null
+grep -x -F "already open: ${A}" out >/dev/null
+grep -x -F "would open: ${B}" out >/dev/null
+grep -x -F "would open: ${D}" out >/dev/null
+grep -x -F "no longer there: ${G}" out >/dev/null
+test ! -e launched
+rscode-restore > out 2>/dev/null
+grep -x -F "opened: ${B}" out >/dev/null
+test X"$(cat launched)"                                       = X"$(printf "%s\n" "--new-window ${D}" "--new-window ${B}")"
+rm launched
+rscode-restore 2>/dev/null | grep "nothing to open" >/dev/null
+test ! -e launched
+#a window closed by mistake comes back from an earlier snapshot of this session
+cronrun
+ID="$(awk '$1 == "snap" { id = $2 } END { print id }' "${SESSIONS}"/*-300-*)"
+rm proc/300/fd/"$(ident "${B}")"
+cronrun
+rscode-restore --list | grep -F "${ID}" >/dev/null
+rscode-restore --list | grep -F "${B}" >/dev/null
+rscode-restore --from "${ID}" >/dev/null 2>&1
+test X"$(cat launched)"                                       = X"--new-window ${B}"
+rscode-restore --from nosuch 2>/dev/null; test X"${?}"        = X"1"
+#a launcher that fails is reported with what it said, not taken for a success
+rm proc/300/fd/"$(ident "${B}")"; : > broken
+rscode-restore --from "${ID}" >/dev/null 2>err; test X"${?}"  = X"1"
+grep "no display" err >/dev/null
+rm broken launched
+#@section{elsewhere}
+#RSCode reinstalled in another path, with its data in another directory
+rm -r proc/300 "${SESSIONS:?}"; mv inst "other place"
+INSTALL="${HOME}/other place"; DATA="${HOME}/data dir"
+known "${DATA}" "${A}" "${N}"
+start 400 "${DATA}" "--user-data-dir=${DATA}"; window 400 "${DATA}" "$(ident "${A}")"; window 400 "${DATA}" "$(ident "${N}")"
+test X"$(cronrun)"                                            = X""
+test X"$(grep -c '^open' "${SESSIONS}"/*)"                    = X"2"
+grep -F "launcher	${INSTALL}/bin/rscode" "${SESSIONS}"/* >/dev/null
+rm -r proc/400; start 500 "${DATA}"
+#not running it is the remembered launcher; one on the PATH wins, and one in
+#the environment wins over both
+rscode-restore > out 2>/dev/null
+test X"$(sed -e 's/ [^ ]*$//' launched | sort -u)"            = X"--new-window --user-data-dir ${DATA}"
+test X"$(wc -l < launched)"                                   = X"2"
+rm -r proc/500; start 600 "${DATA}"; rm launched
+printf "%s\n" '#!/bin/sh' ': > "${HOME}/onpath"' 'exec "${INSTALL}/bin/rscode" "$@"' > bin/rscode; chmod +x bin/rscode
+PATH="${HOME}/bin:${PATH}" rscode-restore >/dev/null 2>&1; test -e onpath
+rm -r proc/600; start 700 "${DATA}"; rm launched onpath
+PATH="${HOME}/bin:${PATH}" RSCODE_RESTORE_LAUNCHER="${INSTALL}/bin/rscode" rscode-restore >/dev/null 2>&1; test -e launched
+test ! -e onpath
+#a wrong one is not passed over in silence, and none at all says so
+rm -r proc/700
+RSCODE_RESTORE_LAUNCHER="/nowhere/rscode" rscode-restore --dry-run >/dev/null 2>&1; test X"${?}" = X"1"
+rm -r "other place"
+rscode-restore 2>&1 | grep "cannot find the rscode launcher" >/dev/null
+#@section{cron}
+mkdir fakebin
+printf "%s\n" '#!/bin/sh' 'F="${HOME}/fake.crontab"' '[ -f "${HOME}/sick" ] && { echo "crontab: cannot open" >&2; exit 1; }' 'case "$1" in -l) [ -f "$F" ] || { echo "no crontab for me" >&2; exit 1; }; cat "$F" ;; -) : > "${HOME}/written"; cat > "$F" ;; *) exit 2 ;; esac' > fakebin/crontab
+chmod +x fakebin/crontab
+PATH="${HOME}/fakebin:${PATH}"; export PATH
+TOOL="$(cd ../../tools && pwd)/rscode-restore"
+#an empty crontab, and one with other people's lines, some about this very tool
+rscode-restore --cron >/dev/null
+test X"$(cat fake.crontab)"                                   = X"* * * * * ${TOOL} --snapshot"
+printf "%s\n" "PATH=/usr/bin" "" "  # rscode-restore --snapshot is explained here" '0 7 * * * date +\%F  >> /tmp/x' "5 5 * * * cd /x && /y/rscode-restore --snapshot" "" > theirs
+cp theirs fake.crontab
+rscode-restore 2>&1 | grep -F "rscode-restore --cron" >/dev/null
+rscode-restore --status > out; test X"${?}"                   = X"1"
+grep -F "rscode-restore --cron" out >/dev/null
+rscode-restore --cron >/dev/null
+{ cat theirs; printf "%s\n" "* * * * * ${TOOL} --snapshot"; } | cmp - fake.crontab
+#twice is once, without so much as writing the crontab again
+rm written; rscode-restore --cron | grep "nothing to do" >/dev/null
+test ! -e written
+#the link shundle makes is the path to prefer, and the old line is replaced
+#where it stands and with the hour it had
+sed -i -e 's:^\* \* \* \* \* /:*/2 * * * * /old/:' fake.crontab; printf "%s\n" "9 9 * * * last" >> fake.crontab
+mkdir .bin "my bin"; ln -s "${TOOL}" .bin/rscode-restore; ln -s "${TOOL}" "my bin/rscode-restore"
+rscode-restore --cron >/dev/null
+{ cat theirs; printf "%s\n" "*/2 * * * * ${HOME}/.bin/rscode-restore --snapshot" "9 9 * * * last"; } | cmp - fake.crontab
+SHUNDLE_BIN="${HOME}/my bin" rscode-restore --cron >/dev/null
+grep -x -F "*/2 * * * * '${HOME}/my bin/rscode-restore' --snapshot" fake.crontab >/dev/null
+#the line is right and nobody is reading it: status asks for the cron daemon
+rscode-restore --status | grep "cron daemon is not running" >/dev/null
+mkdir proc/50; printf "cron\n" > proc/50/comm
+rscode-restore --status > out; test X"${?}"                   = X"0"
+#a crontab that cannot be read is not an empty one
+rm written; : > sick
+rscode-restore --cron >/dev/null 2>&1; test X"${?}"           = X"1"
+rscode-restore --no-cron >/dev/null 2>&1; test X"${?}"        = X"1"
+test ! -e written
+rm sick
+#leaving takes our line, nobody else's, and never the history
+rscode-restore --no-cron >/dev/null
+{ cat theirs; printf "%s\n" "9 9 * * * last"; } | cmp - fake.crontab
+rscode-restore --no-cron >/dev/null
+test X"$(ls "${SESSIONS}" | wc -l)"                           = X"1"
+@end
+
 @begin{share-backup}
 #TODO 25-09-2014 23:09 >> because of being used over ssh, stdin gets blocked
 #so reading from pipes is disabled till I figure out a solution
