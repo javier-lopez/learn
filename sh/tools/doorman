@@ -28,7 +28,7 @@
 #
 #the log is what stats reads, a line for each request and one more when what was
 #let in ends, fields apart by tabs:
-#   1 epoch  2 local time  3 accepted, refused, passed, unjudged or ended
+#   1 epoch  2 local time  3 accepted, refused, passed, unjudged, ended or denied
 #   4 who said it  5 kind  6 class  7 the rules it broke, the one that decided
 #   first, cpu and memory with how much it missed by  8 cpu %  9 free MB
 #   10 seconds waited, or run when it ended  11 the kinds inside  12 id  13 note
@@ -147,6 +147,14 @@ _watch() { #write down when what was let in ends. It waits on the lock of the
       setsid sh -c 'flock -s 7; exec 7<&-; exec "${@}"' doorman-watch \
         "${_watch_self}" ended "${kind}" "${class}" "${id}" "$(_now)" </dev/null >/dev/null 2>&1 & ) 2>/dev/null
     return 0
+}
+
+_denied() { #WHO KIND, from whoever stops work before it gets here
+    [ "${#}" -eq 2 ] || return 2
+    for _denied__w in "${@}"; do
+        case "${_denied__w}" in ""|*[!A-Za-z0-9._:/-]*) return 2 ;; esac
+    done
+    _append "$(unset TZ; date "+%s	%Y-%m-%d %H:%M:%S %Z")	denied	${1}	${2}	-	-	-	-	0	-	${$}-$(_now)	"
 }
 
 _ended() { #KIND CLASS ID START, from _watch
@@ -632,7 +640,8 @@ case "${1:-}" in
     status)    _status ;;
     stats)     shift; _stats "${@}" ;;
     pass)      shift; _pass "${@}" ;;
-    ended)     shift; _ended "${@}" ;; #the watcher's, for nobody else
+    ended)     shift; _ended "${@}" ;; #these two are for the watcher and for
+    denied)    shift; _denied "${@}" ;; #doorman-hook, not for people
     -h|--help) _usage ;;
     "")        _usage >&2; exit 2 ;;
     *)         _die "unrecognized option '${1}', see doorman --help" ;;
