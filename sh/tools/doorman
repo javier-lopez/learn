@@ -1,0 +1,639 @@
+#!/bin/sh
+#description: let heavy work in one at a time, and only while the machine has room
+
+#Several sessions each start "a small build" capped at two cpus and nobody adds
+#them up. This does: work takes a slot before it starts, the slots are one set
+#for the whole machine, and what does not fit is told so at once, with the
+#command that does the same somewhere else. The load average cannot do this: it
+#lags, and two jobs that start together both see an idle machine.
+#
+#the command is exec'd in the very process that took the slot, and the slot is a
+#lock (flock) on descriptor 9, which its children inherit: the kernel lets go of
+#it when the last of them ends, however it ends, a kill -9 included. A file
+#whose lock is free is removed by whoever looks next. The state is in memory, so
+#a restart leaves none. A command that uses descriptor 9 for itself gives its
+#slot back early.
+#
+#it never stops what it cannot judge: with no flock, no place for the slots or a
+#figure of /proc that does not read, the command runs and the log says so.
+#
+#only a machine somebody sits at is guarded: a WSL kernel, or ENFORCE=1 in the
+#configuration. A build server and a CI runner have neither. The environment is
+#not asked, since any shell may say CI=true.
+#
+#what the docker daemon does by itself (a build, a load, a pull) runs outside
+#the caller's nice, cpu set and container, so nothing holds it and its caller
+#says what it takes with --cpus. A container is held by its own --cpus, which
+#DOORMAN_CPUS is for.
+#
+#the log is what stats reads, a line for each request and one more when what was
+#let in ends, fields apart by tabs:
+#   1 epoch  2 local time  3 accepted, refused, passed, unjudged or ended
+#   4 who said it  5 kind  6 class  7 the rules it broke, the one that decided
+#   first, cpu and memory with how much it missed by  8 cpu %  9 free MB
+#   10 seconds waited, or run when it ended  11 the kinds inside  12 id  13 note
+#never the command, which may carry a secret
+
+DOORMAN_PROC="${DOORMAN_PROC:-/proc}"
+DOORMAN_DIR="${DOORMAN_DIR:-/dev/shm/doorman-$(id -u)}"
+DOORMAN_CONF="${DOORMAN_CONF:-${XDG_CONFIG_HOME:-${HOME}/.config}/doorman.conf}"
+DOORMAN_LOG="${DOORMAN_LOG:-${XDG_STATE_HOME:-${HOME}/.local/state}/doorman/log}"
+DOORMAN_TYPEPERF="${DOORMAN_TYPEPERF:-/mnt/c/Windows/System32/typeperf.exe}"
+
+_dm_refused="90"
+_dm_log_max="1000000" #bytes, and the one before it is kept
+_dm_nl="
+"
+
+#the limits, one place for every caller. The configuration has the same lines.
+#On the machine they were measured on, 8 threads and 12 GB, an editor, a few
+#sessions and Windows hold 2 to 4 threads before any job
+_dm_limits="CPUS=4
+HEAVY=1
+QUICK=1
+HEAVY_CPUS=2
+QUICK_CPUS=2
+HEAVY_MEM_MB=3000
+QUICK_MEM_MB=1000
+HEAVY_MAX_CPU=60
+QUICK_MAX_CPU=75
+MAX_LOAD=2
+MIN_FREE_MB=1500
+WINDOWS_CPU=15
+WINDOWS_MIN_FREE_MB=700
+RAMP_S=90
+TTL_S=10800
+LOCAL=0
+ENFORCE=2"
+
+_usage() {
+    printf "%s\\n" "Usage: doorman run --class heavy|quick --kind NAME [OPTIONS] -- COMMAND..." \
+        "       doorman status|pass WHY|stats [--since 24h] [--raw]" \
+        "Let heavy work in one at a time, and only while the machine has room." \
+        "" \
+        "  run     run COMMAND holding a slot, its exit status is COMMAND's. What does not" \
+        "          fit is refused at once: one line on stderr and exit status ${_dm_refused}" \
+        "    --class heavy|quick  a build, a whole suite, a browser; or a narrowed test" \
+        "    --kind NAME          what it is, one word. A kind never runs beside itself" \
+        "    --remote COMMAND     what does the same elsewhere. Heavy work that has one is" \
+        "                         always sent there (LOCAL below)" \
+        "    --cpus N, --mem MB   what it takes, when it is not its class's default" \
+        "    --ttl S              the slot counts this long at most: for what stays up" \
+        "    --wait S             wait up to S seconds for room (900 at most)" \
+        "  status  the limits, the machine now and the slots held" \
+        "  stats   what was asked, let in and refused, and by which limit" \
+        "    --since N[m|h|d]     how far back, 24h when it is not said" \
+        "    --raw                the lines themselves" \
+        "  pass    let the next start in whatever the limits say, once, within 15" \
+        "          minutes. Only from a terminal, and WHY goes to the log" \
+        "  -h, --help  show this message and exit" \
+        "" \
+        "COMMAND finds in its environment DOORMAN_CPUS, the cpus it was given, and" \
+        "DOORMAN_PID, its own pid: how a script that calls doorman on itself knows, the" \
+        "second time, that it is in." \
+        "" \
+        "Limits, KEY=NUMBER lines in ${DOORMAN_CONF}:" \
+        "  CPUS                 cpus given at once, every slot together" \
+        "  HEAVY, QUICK         jobs of each class at once, 0 for none" \
+        "  HEAVY_CPUS, HEAVY_MEM_MB, QUICK_CPUS, QUICK_MEM_MB  what one is taken to need" \
+        "  HEAVY_MAX_CPU, QUICK_MAX_CPU  % of the machine busy above which none starts;" \
+        "                       nor does one whose own cpus do not fit in what is free" \
+        "  MAX_LOAD             load average per cpu" \
+        "  MIN_FREE_MB          memory left once the job has its own" \
+        "  WINDOWS_CPU          under WSL, % added for Windows when it is not asked: only" \
+        "                       heavy work asks it, which takes about 2 seconds" \
+        "  WINDOWS_MIN_FREE_MB  memory Windows must have free" \
+        "  RAMP_S               a slot this young is not in the figures yet: it is added" \
+        "  TTL_S                a slot older than this no longer counts" \
+        "  LOCAL                1 lets heavy work with a --remote run here when it fits" \
+        "  ENFORCE              0 nowhere, 1 here, 2 on a WSL kernel" \
+        "As they come:" \
+        "$(printf "%s\\n" "${_dm_limits}" | awk '{ l = l " " $0 } length(l) > 60 { print " " l; l = "" } END { if (l != "") print " " l }')" \
+        "Environment: DOORMAN_WAIT  seconds to wait for room, over --wait" \
+        "Log: ${DOORMAN_LOG}"
+}
+
+_err()    { printf "%s\\n" "doorman: ${*}" >&2; }
+_die()    { _err "${*}"; exit 2; }
+_now()    { date +%s; }
+_digits() { case "${1}" in ""|*[!0-9]*) return 1 ;; esac; }
+_number() { _digits "${1}" && [ "${#1}" -le 6 ]; }
+
+#=================================== the log ===================================
+
+_append() { #a line at the end of the log, whole: the lock is for the turning
+            #over, and one that does not answer keeps nobody waiting
+    { mkdir -p "${DOORMAN_LOG%/*}" && (
+        exec 7>> "${DOORMAN_LOG}.lock"
+        flock -w 2 7
+        [ -f "${DOORMAN_LOG}" ] && [ "$(wc -c < "${DOORMAN_LOG}")" -gt "${_dm_log_max}" ] && \
+            mv -f "${DOORMAN_LOG}" "${DOORMAN_LOG}.1"
+        printf "%s\\n" "${1}" >> "${DOORMAN_LOG}"
+    ); } 2>/dev/null
+    return 0
+}
+
+_record() { #DECISION RULES WAITED [NOTE], of the request being judged
+    #the caller's TZ may be its application's: the log has one clock
+    _append "$(unset TZ; date "+%s	%Y-%m-%d %H:%M:%S %Z")	${1}	doorman	${kind}	${class}	${2:--}	${cpu:--}	${free:--}	${3}	${inside:--}	${id}	$(printf "%s" "${4:-}" | tr '\t\n' '  ')"
+}
+
+_watch() { #write down when what was let in ends. It waits on the lock of the
+           #slot, so it knows however it ended; what it cannot know is the exit
+           #status, not being its parent. It is nobody's child and holds none of
+           #the caller's descriptors, or a pipe would wait for it
+    ( exec 7< "${DOORMAN_SLOT}"
+      exec 3>&- 4>&- 5>&- 6>&- 8>&- 9>&-
+      setsid sh -c 'flock -s 7; exec 7<&-; exec "${@}"' doorman-watch \
+        "${_watch_self}" ended "${kind}" "${class}" "${id}" "$(_now)" </dev/null >/dev/null 2>&1 & ) 2>/dev/null
+    return 0
+}
+
+_ended() { #KIND CLASS ID START, from _watch
+    [ "${#}" -eq 4 ] && _digits "${4}" || return 0
+    kind="${1}"; class="${2}"; id="${3}"; cpu=""; free=""; inside=""
+    _append "$(unset TZ; date "+%s	%Y-%m-%d %H:%M:%S %Z")	ended	doorman	${kind}	${class}	-	-	-	$(($(_now) - ${4}))	-	${id}	"
+}
+
+#================================= the limits ==================================
+
+_limits_read() { #the table, then the configuration over it, as ${L_KEY}
+    for _limits_read__l in ${_dm_limits}; do
+        eval "L_${_limits_read__l%%=*}=\"${_limits_read__l#*=}\""
+    done
+    [ -r "${DOORMAN_CONF}" ] || return 0
+    while IFS= read -r _limits_read__l || [ -n "${_limits_read__l}" ]; do
+        _limits_read__l="${_limits_read__l%%#*}"
+        #words: what a line has once the spaces are out
+        set -f; set -- ${_limits_read__l}; set +f
+        [ "${#}" -eq 0 ] && continue
+        case "${_dm_nl}${_dm_limits}" in
+            *"${_dm_nl}${1%%=*}="*)
+                [ "${#}" -eq 1 ] && _number "${1#*=}" && { \
+                    eval "L_${1%%=*}=\"${1#*=}\""; continue; } ;;
+        esac
+        _err "${DOORMAN_CONF}: '${*}' is not one of its KEY=NUMBER lines, ignored"
+    done < "${DOORMAN_CONF}"
+}
+
+_guarded() {
+    case "${L_ENFORCE}" in 0) return 1 ;; 1) return 0 ;; esac
+    { read -r _guarded__k < "${DOORMAN_PROC}/sys/kernel/osrelease"; } 2>/dev/null || return 1
+    case "${_guarded__k}" in *[Mm]icrosoft*) return 0 ;; esac
+    return 1
+}
+
+#=============================== the machine now ===============================
+#read by the shell itself wherever it can be: a quick test pays for this
+
+_ticks() { #FILE -> ${_ticks_busy} and ${_ticks_all} of its first line, or empty
+    _ticks_busy=""; _ticks_all=""
+    { read -r _ticks__l < "${1}"; } 2>/dev/null || return 0
+    case "${_ticks__l}" in "cpu "*) ;; *) return 0 ;; esac
+    case "${_ticks__l#cpu }" in *[!0-9\ ]*) return 0 ;; esac
+    set -- ${_ticks__l}
+    [ "${#}" -ge 9 ] || return 0
+    _ticks_busy="$((${2} + ${3} + ${4} + ${7} + ${8} + ${9}))"
+    _ticks_all="$((${_ticks_busy} + ${5} + ${6}))"
+}
+
+_windows() { #"CPU% FREEMB" as the hypervisor counts them, which /proc cannot see
+    #typeperf takes 0.9 seconds to start and then one per sample, so it is
+    #asked for one
+    [ -x "${DOORMAN_TYPEPERF}" ] || return 0
+    { cd /mnt/c 2>/dev/null
+      timeout -k 1 "${DOORMAN_WINDOWS_S:-5}" "${DOORMAN_TYPEPERF}" \
+        '\Hyper-V Hypervisor Logical Processor(_Total)\% Total Run Time' \
+        '\Memory\Available MBytes' -si 1 -sc 1 </dev/null 2>/dev/null
+    } | tr -d '"\r' | awk -F, '
+        $1 ~ /^[0-9]/ && $2 ~ /^[0-9.]+$/ && $3 ~ /^[0-9.]+$/ { printf "%d %d\n", $2, $3; exit }'
+}
+
+_measure() { #CLASS -> ${cpu} % ${load} ${load100} ${free} MB ${winfree} MB, empty if unread
+    cpu=""; load=""; load100=""; free=""; winfree=""
+    _ticks "${DOORMAN_PROC}/stat"
+    _measure__b="${_ticks_busy}"; _measure__a="${_ticks_all}"; _measure__w=""
+    [ X"${1}" = X"heavy" ] && _measure__w="$(_windows)"
+    if [ -f "${DOORMAN_PROC}/stat.next" ]; then
+        _ticks "${DOORMAN_PROC}/stat.next" #the tests' second sample
+    else
+        [ -n "${_measure__w}" ] || sleep 1
+        _ticks "${DOORMAN_PROC}/stat"
+    fi
+    [ -n "${_measure__a}" ] && [ -n "${_ticks_all}" ] && \
+        [ "${_ticks_all}" -gt "${_measure__a}" ] && \
+        cpu="$(((${_ticks_busy} - ${_measure__b}) * 100 / (${_ticks_all} - ${_measure__a})))"
+    if [ -n "${_measure__w}" ]; then
+        winfree="${_measure__w#* }"
+        [ "${_measure__w% *}" -gt "${cpu:-0}" ] && cpu="${_measure__w% *}"
+    elif [ -n "${cpu}" ]; then
+        cpu="$((${cpu} + ${L_WINDOWS_CPU}))"
+    fi
+
+    _measure__l=""
+    { read -r _measure__l _measure__r < "${DOORMAN_PROC}/loadavg"; } 2>/dev/null
+    case "${_measure__l}" in
+        *[!0-9.]*|"") ;;
+        #two decimals, always. The 1 in front keeps "08" from being an octal
+        [0-9]*.[0-9][0-9]) load="${_measure__l}"
+                           load100="$((${load%.*} * 100 + 1${load#*.} - 100))" ;;
+    esac
+
+    { while read -r _measure__k _measure__v _measure__r; do
+          [ X"${_measure__k}" = X"MemAvailable:" ] || continue
+          _digits "${_measure__v}" && free="$((${_measure__v} / 1024))"
+          break
+      done < "${DOORMAN_PROC}/meminfo"; } 2>/dev/null
+}
+
+_top() { #what is using the cpu over half a second, in % of one. Only a refusal
+         #and status pay for it. A process that ends between the glob and its
+         #read is no failure
+    { cat "${DOORMAN_PROC}"/[0-9]*/stat; printf "%s\\n" "=="
+      sleep "${DOORMAN_TOP_S:-0.5}"; cat "${DOORMAN_PROC}"/[0-9]*/stat; } 2>/dev/null | awk '
+        $0 == "==" { second = 1; next }
+        { pid = $1; name = $0; sub(/^[^(]*\(/, "", name); sub(/\) [^)]*$/, "", name)
+          rest = $0; sub(/^.*\) /, "", rest); split(rest, f, " "); t = f[12] + f[13]
+          if (!second) was[pid] = t; else if (pid in was) use[name] += t - was[pid] }
+        END { for (i = 0; i < 3; i++) {
+                  best = ""
+                  for (n in use) if (use[n] > 4 && (best == "" || use[n] > use[best])) best = n
+                  if (best == "") break
+                  printf "%s %s %d%%", (i ? "," : ""), best, use[best] * 2; delete use[best] }
+              if (i == 0) printf " nothing over 8%%" }'
+}
+
+#================================== the slots ==================================
+
+_span() { #seconds, as people say them
+    if [ "${1}" -lt 60 ]; then printf "%s s" "${1}"
+    else printf "%s min %s s" "$((${1} / 60))" "$((${1} % 60))"; fi
+}
+
+_taken() { #is the lock of FILE held by its job. _watch shares it for an instant
+           #when the job ends, and a shared try does not mind
+    [ -f "${1}" ] && ! flock -s -n "${1}" true 2>/dev/null
+}
+
+_slots() { #the live slots, "kind=K class=C cpus=N mem=N pid=N start=N ttl=N" a
+           #line. Under the mutex: it removes the files of the ones that ended
+    for _slots__f in "${DOORMAN_DIR}/slots"/*; do
+        [ -f "${_slots__f}" ] || continue
+        _taken "${_slots__f}" || { rm -f "${_slots__f}"; continue; }
+        { read -r _slots__l < "${_slots__f}"; } 2>/dev/null || continue
+        case "${_slots__l}" in
+            kind=*" class="*" cpus="[0-9]*" mem="[0-9]*" pid="[0-9]*" start="[0-9]*" ttl="[0-9]*)
+                printf "%s\\n" "${_slots__l}" ;;
+        esac
+    done
+}
+
+#one caller at a time from here on, for 10 seconds at most. The descriptor is
+#tried in a subshell first: a redirection that fails on exec ends the shell
+_mutex_take() {
+    ( : > "${DOORMAN_DIR}/mutex" ) 2>/dev/null || return 1
+    exec 8> "${DOORMAN_DIR}/mutex"
+    flock -w 10 8 || { exec 8>&-; return 1; }
+}
+_mutex_drop() { exec 8>&-; }
+
+_because() { #RULE WORDS
+    rules="${rules}${rules:+,}${1}"; shift
+    why="${why}${why:+; }${*}"
+}
+
+_judge() { #${why} it may not start and ${rules} it breaks, empty when it may,
+           #${holders} for people and ${inside} for the log
+    why=""; rules=""; holders=""; inside=""
+    _judge__all="0"; _judge__same="0"; _judge__yc="0"; _judge__ym="0"; _judge__twin=""
+    _judge__now="$(_now)"
+    _judge__slots="$(_slots)"
+    _judge__ifs="${IFS}"; IFS="${_dm_nl}"
+    for _judge__l in ${_judge__slots}; do
+        IFS="${_judge__ifs}"
+        set -- ${_judge__l}
+        _judge__k="${1#*=}"; _judge__c="${3#*=}"; _judge__s="$((${_judge__now} - ${6#*=}))"
+        [ "${_judge__s}" -lt "${7#*=}" ] || continue
+        holders="${holders}${holders:+, }${_judge__k} (${_judge__c} cpus, $(_span "${_judge__s}"), pid ${5#*=})"
+        inside="${inside}${inside:+,}${_judge__k}"
+        _judge__all="$((${_judge__all} + ${_judge__c}))"
+        [ X"${2#*=}" = X"${class}" ] && _judge__same="$((${_judge__same} + 1))"
+        [ "${_judge__s}" -lt "${L_RAMP_S}" ] && { \
+            _judge__yc="$((${_judge__yc} + ${_judge__c}))"
+            _judge__ym="$((${_judge__ym} + ${4#*=}))"; }
+        [ X"${_judge__k}" = X"${kind}" ] && _judge__twin="1"
+    done
+    IFS="${_judge__ifs}"
+
+    [ X"${class}" = X"heavy" ] && [ -n "${remote}" ] && [ "${L_LOCAL}" -eq 0 ] && \
+        _because remote "heavy work that can run elsewhere does not run here"
+    [ -n "${_judge__twin}" ] && _because kind "${kind} is already running"
+    if [ "${max_jobs}" -eq 0 ]; then
+        _because jobs "${class} work does not run on this machine"
+    elif [ "${_judge__same}" -ge "${max_jobs}" ]; then
+        _because jobs "${_judge__same} ${class} job(s) running (limit ${max_jobs})"
+    fi
+    [ "${_judge__all}" -gt 0 ] && [ "$((${_judge__all} + ${cpus}))" -gt "${L_CPUS}" ] && \
+        _because cpus "${_judge__all} cpus given + ${cpus} (limit ${L_CPUS})"
+    if [ -n "${cpu}" ]; then
+        _judge__n="$((${cpu} + ${_judge__yc} * 100 / ${ncpu}))"
+        [ "${_judge__n}" -gt 100 ] && _judge__n="100"
+        _judge__m="$((100 - ${cpus} * 100 / ${ncpu}))"
+        [ "${_judge__m}" -gt "${max_cpu}" ] && _judge__m="${max_cpu}"
+        _judge__e=""
+        [ "${_judge__yc}" -gt 0 ] && _judge__e=", ${_judge__yc} cpus just given"
+        [ "${_judge__n}" -gt "${_judge__m}" ] && _because "cpu+$((${_judge__n} - ${_judge__m}))" \
+            "CPU ${_judge__n}% (limit ${_judge__m}%, Windows counted${_judge__e})"
+    fi
+    [ -n "${load}" ] && [ "${load100}" -gt "$((${ncpu} * ${L_MAX_LOAD} * 100))" ] && \
+        _because load "load ${load} (limit $((${ncpu} * ${L_MAX_LOAD})))"
+    if [ -n "${free}" ]; then
+        _judge__n="$((${mem} + ${L_MIN_FREE_MB} + ${_judge__ym}))"
+        [ "${free}" -lt "${_judge__n}" ] && _because "memory+$((${_judge__n} - ${free}))" \
+            "${free} MB of memory free (needs ${_judge__n})"
+    fi
+    [ -n "${winfree}" ] && [ "${winfree}" -lt "${L_WINDOWS_MIN_FREE_MB}" ] && \
+        _because "winmemory+$((${L_WINDOWS_MIN_FREE_MB} - ${winfree}))" \
+            "Windows has ${winfree} MB free (limit ${L_WINDOWS_MIN_FREE_MB})"
+    return 0
+}
+
+_held() { #is this inside a run that has a slot: its lock is held, by a process
+          #this one descends from. Another's slot in the environment is no pass
+    case "${DOORMAN_SLOT:-}" in "${DOORMAN_DIR}/slots/"*) ;; *) return 1 ;; esac
+    _taken "${DOORMAN_SLOT}" || return 1
+    { read -r _held__l < "${DOORMAN_SLOT}"; } 2>/dev/null || return 1
+    _held__o="${_held__l#* pid=}"; _held__o="${_held__o%% *}"
+    _held__p="${$}"
+    while [ "${_held__p:-0}" -gt 1 ]; do
+        [ X"${_held__p}" = X"${_held__o}" ] && return 0
+        { read -r _held__l < "/proc/${_held__p}/stat"; } 2>/dev/null || return 1
+        #the name in the second field may hold anything
+        set -- ${_held__l##*) }
+        _held__p="${2}"
+    done
+    return 1
+}
+
+_take() { #the slot, when _judge lets it. 1: it does not, 2: there is no telling
+    passed=""
+    _mutex_take || return 2
+    _judge
+    if [ -n "${why}" ] && [ -f "${DOORMAN_DIR}/pass" ]; then
+        _take__p=""; { read -r _take__p < "${DOORMAN_DIR}/pass"; } 2>/dev/null
+        rm -f "${DOORMAN_DIR}/pass"
+        _digits "${_take__p%% *}" && [ "${_take__p%% *}" -gt "$(_now)" ] && { \
+            _err "let in by a pass: ${why}"; passed="${_take__p#* }"; why=""; }
+    fi
+    [ -n "${why}" ] && { _mutex_drop; return 1; }
+    DOORMAN_SLOT="${DOORMAN_DIR}/slots/${$}"
+    rm -f "${DOORMAN_SLOT}"
+    ( : > "${DOORMAN_SLOT}" ) 2>/dev/null || { _mutex_drop; return 2; }
+    exec 9> "${DOORMAN_SLOT}"
+    flock -n 9 || { exec 9>&-; _mutex_drop; return 2; }
+    printf "%s\\n" "kind=${kind} class=${class} cpus=${cpus} mem=${mem} pid=${$} start=$(_now) ttl=${ttl}" >&9
+    export DOORMAN_SLOT
+    _mutex_drop
+}
+
+#================================= the commands ================================
+
+_run() {
+    class=""; kind=""; remote=""; cpus=""; mem=""; ttl=""; wait=""
+    while [ "${#}" -gt 0 ]; do
+        case "${1}" in
+            --) break ;;
+            --class|--kind|--remote|--cpus|--mem|--ttl|--wait)
+                [ "${#}" -ge 2 ] || _die "option '${1}' requires a parameter"
+                case "${1}" in
+                    --class) class="${2}" ;;   --kind) kind="${2}" ;;
+                    --remote) remote="${2}" ;; --cpus) cpus="${2}" ;;
+                    --mem) mem="${2}" ;;       --ttl) ttl="${2}" ;;
+                    --wait) wait="${2}" ;;
+                esac
+                shift 2 ;;
+            *) _die "unrecognized option '${1}', see doorman --help" ;;
+        esac
+    done
+    [ "${#}" -ge 2 ] || _die "no command after --"
+    shift
+    case "${class}" in heavy|quick) ;; *) _die "--class is heavy or quick, not '${class}'" ;; esac
+    case "${kind}" in
+        ""|*[!A-Za-z0-9._:/-]*) _die "--kind is one word, not '${kind}'" ;;
+    esac
+    wait="${DOORMAN_WAIT:-${wait:-0}}"
+    _number "${wait}" && [ "${wait}" -le 900 ] || _die "a wait is seconds, 900 at most, not '${wait}'"
+
+    #before any of the execs below, the ones that guard nothing too: a script
+    #that called this on itself stops when it reads its own pid
+    DOORMAN_PID="${$}"; export DOORMAN_PID
+    _limits_read
+    _guarded || exec "${@}"
+    case "${class}" in
+        heavy) max_jobs="${L_HEAVY}"; max_cpu="${L_HEAVY_MAX_CPU}"
+               : "${cpus:=${L_HEAVY_CPUS}}" "${mem:=${L_HEAVY_MEM_MB}}" ;;
+        quick) max_jobs="${L_QUICK}"; max_cpu="${L_QUICK_MAX_CPU}"
+               : "${cpus:=${L_QUICK_CPUS}}" "${mem:=${L_QUICK_MEM_MB}}" ;;
+    esac
+    : "${ttl:=${L_TTL_S}}"
+    { _number "${cpus}" && _number "${mem}" && _number "${ttl}"; } || \
+        _die "--cpus, --mem and --ttl are whole numbers"
+    _held && exec "${@}"
+    DOORMAN_CPUS="${cpus}"; export DOORMAN_CPUS
+    _run__start="$(_now)"
+    id="${$}-${_run__start}"; cpu=""; free=""; inside=""
+    if ! command -v flock >/dev/null || \
+       ! { (umask 077; mkdir -p "${DOORMAN_DIR}/slots") && \
+           [ -n "$(find "${DOORMAN_DIR}/" -prune -user "$(id -u)")" ]; } 2>/dev/null; then
+        _err "no flock, or no place for the slots at ${DOORMAN_DIR}: ${kind} runs unguarded"
+        _record unjudged no-slots 0
+        exec "${@}"
+    fi
+    ncpu="${DOORMAN_NPROC:-$(nproc)}"
+
+    #what is sent elsewhere waits for nothing, and Windows has no say in it
+    _run__m="${class}"
+    [ X"${class}" = X"heavy" ] && [ -n "${remote}" ] && [ "${L_LOCAL}" -eq 0 ] && { \
+        _run__m="quick"; wait="0"; }
+    _run__end=""
+    while :; do
+        _measure "${_run__m}"
+        _take
+        case "${?}" in
+            0) break ;;
+            2) _err "the lock of the slots did not answer: ${kind} runs unguarded"
+               _record unjudged no-lock "$(($(_now) - ${_run__start}))"
+               exec "${@}" ;;
+        esac
+        #the wait starts at the first refusal: measuring took seconds of its own
+        [ -z "${_run__end}" ] && { _run__end="$(($(_now) + ${wait}))"
+            [ "${wait}" -gt 0 ] && _err "waiting up to ${wait} s for room: ${why}"; }
+        [ "$(_now)" -ge "${_run__end}" ] && _refuse
+        sleep "${DOORMAN_RETRY_S:-10}"
+    done
+    #what it waited is what it was made to, not the second of measuring
+    _run__w="0"; [ -n "${_run__end}" ] && _run__w="$(($(_now) - ${_run__end} + ${wait}))"
+    if [ -n "${passed}" ]; then _record passed "${rules}" "${_run__w}" "${passed}"
+    elif [ -z "${cpu}" ] || [ -z "${load}" ] || [ -z "${free}" ]; then
+        _record unjudged unreadable "${_run__w}"
+    else _record accepted - "${_run__w}"; fi
+    _watch
+
+    #quick work on the first cpus and heavy on the last, so they never share one
+    _run__n="$(nproc)"
+    if [ "${cpus}" -gt 0 ] && [ "${cpus}" -lt "${_run__n}" ] && command -v taskset >/dev/null; then
+        case "${class}" in
+            quick) set -- taskset -c "0-$((${cpus} - 1))" "${@}" ;;
+            heavy) set -- taskset -c "$((${_run__n} - ${cpus}))-$((${_run__n} - 1))" "${@}" ;;
+        esac
+    fi
+    exec nice -n 10 "${@}"
+}
+
+_refuse() {
+    _refuse__w="$(($(_now) - ${_run__end} + ${wait}))"
+    _refuse__l="REFUSED ${kind} (${class}): ${why}. In use: ${holders:-no slot}; top$(_top)."
+    if [ -n "${remote}" ]; then _refuse__l="${_refuse__l} Run it there: ${remote}"
+    else _refuse__l="${_refuse__l} It has no remote form: try again later, or DOORMAN_WAIT=300 to wait for room"; fi
+    #the way past the limits is for whoever sits here, and only they are told
+    { [ -t 0 ] && [ -t 2 ]; } && _refuse__l="${_refuse__l} (at your own keyboard: doorman pass \"why\")"
+    _err "${_refuse__l}"
+    _record refused "${rules}" "${_refuse__w}"
+    exit "${_dm_refused}"
+}
+
+_status() {
+    _limits_read
+    _guarded || printf "%s\\n" "this machine is not guarded"
+    for _status__l in ${_dm_limits}; do
+        eval "printf '%s ' \"${_status__l%%=*}=\${L_${_status__l%%=*}}\""
+    done
+    _measure heavy
+    printf "\\n%s\\n" "now: cpu ${cpu:-?}% (Windows counted), load ${load:-?}, ${free:-?} MB free${winfree:+, Windows ${winfree} MB free}; top$(_top)"
+    _status__s=""
+    [ -d "${DOORMAN_DIR}/slots" ] && _mutex_take && { _status__s="$(_slots)"; _mutex_drop; }
+    [ -n "${_status__s}" ] || printf "%s\\n" "no slot is held"
+    _status__ifs="${IFS}"; IFS="${_dm_nl}"
+    for _status__l in ${_status__s}; do
+        IFS="${_status__ifs}"
+        set -- ${_status__l}
+        _status__a="$(($(_now) - ${6#*=}))"; _status__p=""
+        [ "${_status__a}" -lt "${7#*=}" ] || _status__p=" (past its time: not counted)"
+        printf "%s\\n" "slot: ${1#*=} ${2#*=} ${3#*=} cpus ${4#*=} MB pid ${5#*=} for $(_span "${_status__a}")${_status__p}"
+    done
+    IFS="${_status__ifs}"
+    printf "%s\\n" "configuration: ${DOORMAN_CONF}; log: ${DOORMAN_LOG}"
+}
+
+_pass() {
+    [ -n "${*}" ] || _die "pass WHY: the reason goes to the log"
+    { [ -t 0 ] && [ -t 1 ]; } || _die "a pass is given from a terminal"
+    _pass__c="$(od -An -N2 -tu2 /dev/urandom | awk '{ print $1 % 9000 + 1000 }')"
+    printf "%s" "doorman: the next start on this machine ignores its limits. To let it, type ${_pass__c}: "
+    _pass__a=""; read -r _pass__a
+    [ X"${_pass__a}" = X"${_pass__c}" ] || _die "not given"
+    (umask 077; mkdir -p "${DOORMAN_DIR}" && \
+        printf "%s\\n" "$(($(_now) + 900)) ${*}" > "${DOORMAN_DIR}/pass") || return 1
+    printf "%s\\n" "doorman: given, once, for 15 minutes"
+}
+
+_stats() {
+    _stats__s="24h"; _stats__raw=""
+    while [ "${#}" -gt 0 ]; do
+        case "${1}" in
+            --since) [ "${#}" -ge 2 ] || _die "option '--since' requires a parameter"
+                     _stats__s="${2}"; shift 2 ;;
+            --raw)   _stats__raw="1"; shift ;;
+            *) _die "unrecognized option '${1}', see doorman --help" ;;
+        esac
+    done
+    case "${_stats__s}" in
+        *m) _stats__u="60" ;; *h) _stats__u="3600" ;; *d) _stats__u="86400" ;; *) _stats__u="" ;;
+    esac
+    { [ -n "${_stats__u}" ] && _number "${_stats__s%?}"; } || \
+        _die "--since is a number of minutes, hours or days, 90m, 24h or 7d, not '${_stats__s}'"
+    _stats__from="$(($(_now) - ${_stats__s%?} * ${_stats__u}))"
+    [ -f "${DOORMAN_LOG}" ] || { printf "%s\\n" "doorman: nothing asked yet, there is no ${DOORMAN_LOG}"; return 0; }
+    set -- "${DOORMAN_LOG}"
+    [ -f "${DOORMAN_LOG}.1" ] && set -- "${DOORMAN_LOG}.1" "${DOORMAN_LOG}"
+    if [ -n "${_stats__raw}" ]; then
+        awk -F "\\t" -v from="${_stats__from}" '
+            NF >= 12 && $1 >= from { sub(/^[^\t]*\t/, ""); print }' "${@}"
+        return 0
+    fi
+    printf "%s\\n" "doorman: the last ${_stats__s}, since $(unset TZ; date -d "@${_stats__from}" "+%Y-%m-%d %H:%M:%S %Z")"
+    awk -F "\\t" -v from="${_stats__from}" '
+        function span(s) { s = int(s + 0.5); return s < 60 ? s " s" : int(s / 60) " min " s % 60 " s" }
+        function pct(n, of) { return of ? int(n * 100 / of + 0.5) "%" : "0%" }
+        function seen(what, v, k) { #average, least and most of a figure
+            if (v == "-" || v == "") return
+            k = what; n[k]++; sum[k] += v
+            if (n[k] == 1 || v + 0 < lo[k]) lo[k] = v + 0
+            if (n[k] == 1 || v + 0 > hi[k]) hi[k] = v + 0 }
+        function figure(k, unit) {
+            return n[k] ? int(sum[k] / n[k] + 0.5) unit " (" lo[k] " to " hi[k] ")" : "not known" }
+        function near(rules, r, i, m, w) { #did every limit it broke miss by a little
+            m = split(rules, r, ",")
+            for (i = 1; i <= m; i++) {
+                split(r[i], w, "+")
+                if (!((w[1] == "cpu" && w[2] <= 10) || ((w[1] == "memory" || w[1] == "winmemory") && w[2] <= 500))) return 0 }
+            return m }
+        NF < 12 || $1 < from { next }
+        $3 == "ended" { ran[$12] = $10; next }
+        $4 != "doorman" { other[$4]++; others++; okind[$4 " " $5]++; next }
+        {
+            total++; how[$3]++; k = $5 " " $6
+            if (!(k in asked)) order[++kinds] = k
+            asked[k]++
+            if ($3 == "refused") {
+                no[k]++; split($7, r, ","); split(r[1], w, "+"); rule[w[1]]++
+                seen("no cpu", $8); seen("no mem", $9)
+                if (near($7)) { nears++; m = split($7, r, ",")
+                    for (i = 1; i <= m; i++) { split(r[i], w, "+"); close_[w[1]]++; seen("by " w[1], w[2]) } }
+            } else { yes[k]++; ids[$12] = k; if ($3 == "accepted") { seen("yes cpu", $8); seen("yes mem", $9) } }
+            if ($10 > 0) { waits++; waited += $10; if ($10 > longest) longest = $10 }
+        }
+        END {
+            if (!total && !others) { print "nothing was asked"; exit }
+            printf "requests: %d, %d accepted (%s), %d refused (%s)", total, how["accepted"], pct(how["accepted"], total), how["refused"], pct(how["refused"], total)
+            if (how["passed"]) printf ", %d let in by a pass (%s)", how["passed"], pct(how["passed"], total)
+            if (how["unjudged"]) printf ", %d not judged (%s)", how["unjudged"], pct(how["unjudged"], total)
+            printf "\n"
+            for (o in other) { printf "denied by the %s, before they got here: %d", o, other[o]; sep = " ("
+                for (k in okind) if (index(k, o " ") == 1) { printf "%s%s %d", sep, substr(k, length(o) + 2), okind[k]; sep = ", " }
+                print (sep == ", " ? ")" : "") }
+            if (waits) printf "waited for room: %d, %s on average, %s at most\n", waits, span(waited / waits), span(longest)
+            if (how["refused"]) {
+                print "\nrefused by"
+                word["remote"] = "it can run elsewhere"; word["kind"] = "its kind was running"; word["jobs"] = "jobs of its class"
+                word["cpus"] = "cpus given"; word["cpu"] = "cpu busy"; word["load"] = "load"; word["memory"] = "memory"; word["winmemory"] = "memory of Windows"
+                m = split("remote kind jobs cpus cpu load memory winmemory", r, " ")
+                for (i = 1; i <= m; i++) if (rule[r[i]]) printf "  %-22s %5d  %s\n", word[r[i]], rule[r[i]], pct(rule[r[i]], how["refused"])
+                printf "\nnear misses: %d, no limit missed by over 10 points of cpu or 500 MB\n", nears
+                for (i = 1; i <= m; i++) if (close_[r[i]]) printf "  %-22s %5d  by %s\n", word[r[i]], close_[r[i]], figure("by " r[i], r[i] == "cpu" ? " points" : " MB")
+            }
+            for (i in ids) { k = ids[i]; if (i in ran) { ends[k]++; time[k] += ran[i]; if (ran[i] > most[k]) most[k] = ran[i] } }
+            if (kinds) {
+                printf "\n%-26s %6s %6s %5s  %-13s %s\n", "kind", "asked", "in", "no", "ran, average", "longest"
+                for (i = 1; i <= kinds; i++) { k = order[i]
+                    printf "%-26s %6d %6d %5d  %-13s %s\n", k, asked[k], yes[k], no[k], ends[k] ? span(time[k] / ends[k]) : "-", ends[k] ? span(most[k]) : "-" }
+                printf "\n%-26s %-22s %s\n", "the machine then", "cpu, Windows counted", "memory free"
+                printf "%-26s %-22s %s\n", "when it let in", figure("yes cpu", "%"), figure("yes mem", " MB")
+                printf "%-26s %-22s %s\n", "when it refused", figure("no cpu", "%"), figure("no mem", " MB")
+            }
+        }' "${@}"
+}
+
+#the watcher calls this file again, from wherever it was called
+case "${0}" in /*) _watch_self="${0}" ;; */*) _watch_self="${PWD}/${0}" ;; *) _watch_self="$(command -v "${0}")" ;; esac
+
+case "${1:-}" in
+    run)       shift; _run "${@}" ;;
+    status)    _status ;;
+    stats)     shift; _stats "${@}" ;;
+    pass)      shift; _pass "${@}" ;;
+    ended)     shift; _ended "${@}" ;; #the watcher's, for nobody else
+    -h|--help) _usage ;;
+    "")        _usage >&2; exit 2 ;;
+    *)         _die "unrecognized option '${1}', see doorman --help" ;;
+esac

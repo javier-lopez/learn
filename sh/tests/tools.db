@@ -298,6 +298,176 @@ test X"$(dcolors -f cui 2>&1|head -1)"             = X"Output valid formats are 
 test X"$(dcolors cui 2>&1|head -1)"                = X"Warning: 'cui' doesn't exist, skipping..."
 @end
 
+@begin{doorman}
+#nothing here loads the machine: the figures come from a staged /proc, what is held is a sleep, and only the slots are
+#real, with real processes. HOME is the sandbox's
+mkdir home && HOME="${PWD}/home" && N="0" && export HOME && unset XDG_CONFIG_HOME XDG_STATE_HOME DOORMAN_PID DOORMAN_SLOT DOORMAN_CPUS CI
+doorman >/dev/null 2>&1; test X"${?}"                          = X"2"
+doorman --help >/dev/null; test X"${?}"                        = X"0"
+doorman -h >/dev/null; test X"${?}"                            = X"0"
+test X"$(doorman --help | head -1)"                            = X"Usage: doorman run --class heavy|quick --kind NAME [OPTIONS] -- COMMAND..."
+test X"$(doorman --bogus 2>&1)"                                = X"doorman: unrecognized option '--bogus', see doorman --help"
+#an idle machine of 8 cpus: 10% busy, 8000 MB free, no slot, no log, no configuration. Each has a directory of its own:
+#what one let in may write down its end after the next one began
+cpu() { echo "cpu  1000 0 0 9000 0 0 0 0 0 0" > "${S}/proc/stat"; echo "cpu  $((1000 + ${1})) 0 0 $((9100 - ${1})) 0 0 0 0 0 0" > "${S}/proc/stat.next"; }
+load() { echo "${1} 1.00 1.00 1/100 999" > "${S}/proc/loadavg"; }
+mem() { printf "MemTotal: 12000000 kB\nMemFree: 1 kB\nMemAvailable: %s kB\n" "$((${1} * 1024))" > "${S}/proc/meminfo"; }
+kernel() { echo "${1}" > "${S}/proc/sys/kernel/osrelease"; }
+fresh() { N="$((N + 1))"; S="${PWD}/s${N}"; mkdir -p "${S}/proc/sys/kernel" && export DOORMAN_PROC="${S}/proc" DOORMAN_DIR="${S}/dir" DOORMAN_LOG="${S}/log/log" DOORMAN_CONF="${S}/conf" DOORMAN_NPROC=8 DOORMAN_TOP_S=0.01 DOORMAN_RETRY_S=1 DOORMAN_TYPEPERF="${S}/none"; kernel 6.6.87.2-microsoft-standard-WSL2; cpu 10; load 1.00; mem 8000; }
+go() { doorman run --class "${1}" --kind "${2}" -- echo ran > "${S}/out" 2>&1; rc="${?}"; echo "${rc} $(cat "${S}/out")"; }
+#hold CLASS KIND: a job held by a sleep, HOLDER its pid. The command is exec'd, so it is this very background process
+hold() { doorman run --class "${1}" --kind "${2}" -- sleep 300 & HOLDER="${!}"; for n in $(seq 100); do grep " pid=${HOLDER} " "${S}"/dir/slots/* >/dev/null 2>&1 && return 0; sleep 0.05; done; return 1; }
+drop() { kill "${@}" "${HOLDER}"; wait "${HOLDER}" 2>/dev/null; HOLDER=""; }
+said() { grep -F -e "${1}" "${S}/out" >/dev/null; }
+lines() { awk -F "\\t" -v d="${1}" '$3 == d' "${S}/log/log" | wc -l | tr -d ' '; }
+field() { awk -F "\\t" -v n="${1}" 'END { print $n }' "${S}/log/log"; }
+trap 'kill ${HOLDER} 2>/dev/null' EXIT
+
+#@section{limits}
+fresh; test X"$(go heavy x:build)" = X"0 ran"
+fresh; test X"$(go quick x:tests)" = X"0 ran"
+fresh; doorman run --class quick --kind x:t -- sh -c 'exit 7'; test X"${?}" = X"7"
+fresh; cpu 70; go heavy x:build > /dev/null; test X"${rc:-90}" = X"90" && said "doorman: REFUSED x:build (heavy): CPU 85% (limit 60%, Windows counted)"
+#one line, with what is left to do. The way past the limits is not told to who has no terminal, and nothing ran
+test X"$(wc -l < "${S}/out" | tr -d ' ')" = X"1" && said "DOORMAN_WAIT=300" && ! said "pass" && ! said "ran"
+fresh; cpu 60; test X"$(go quick x:t)" = X"0 ran"
+fresh; cpu 61; go quick x:t | grep "^90 " >/dev/null
+fresh; cpu 40; doorman run --class heavy --kind x:image --cpus 4 -- true > "${S}/out" 2>&1; test X"${?}" = X"90" && said "limit 50%"
+fresh; load 17.00; go quick x:t | grep "^90 .*load 17.00 (limit 16)" >/dev/null
+fresh; load 16.00; test X"$(go quick x:t)" = X"0 ran"
+fresh; load 0.08; test X"$(go quick x:t)" = X"0 ran"
+fresh; mem 4000; go heavy x:build | grep "^90 .*4000 MB of memory free (needs 4500)" >/dev/null
+fresh; mem 4000; test X"$(go quick x:t)" = X"0 ran"
+fresh; mem 2000; go quick x:t | grep "^90 " >/dev/null
+#what is using the machine, by name: here a loop, seen through the real /proc
+fresh; cpu 90; { sh -c 'while :; do :; done' & HOLDER="${!}"; }
+DOORMAN_PROC=/proc DOORMAN_TOP_S=0.5 doorman status > "${S}/out"; drop -9; grep "top .*sh [0-9]*%" "${S}/out" >/dev/null
+
+#@section{elsewhere}
+#heavy work that can run elsewhere never runs here, idle or not, and has nothing to wait for
+away() { doorman run --class heavy --kind x:suite --remote './suite remote' "${@}" -- echo ran > "${S}/out" 2>&1; echo "${?}"; }
+fresh; test X"$(away)" = X"90" && ! said ran && said "Run it there: ./suite remote"
+fresh; test X"$(DOORMAN_WAIT=60 away)" = X"90"
+fresh; echo LOCAL=1 > "${S}/conf"; test X"$(away)" = X"0" && said ran
+fresh; echo LOCAL=1 > "${S}/conf"; cpu 90; test X"$(away)" = X"90"
+
+#@section{configuration}
+fresh; cpu 55; echo ' HEAVY_MAX_CPU = 95 #more' > "${S}/conf"; go heavy x:b | grep "^90 " >/dev/null
+fresh; cpu 55; echo 'HEAVY_MAX_CPU=95 #more' > "${S}/conf"; test X"$(go heavy x:b)" = X"0 ran"
+fresh; echo HEAVY=0 > "${S}/conf"; go heavy x:b | grep "^90 .*does not run on this machine" >/dev/null
+fresh; printf 'HEAVY=lots\nNOPE=1\nHEAVY=$(touch ran)\n' > "${S}/conf"; go heavy x:b > /dev/null; said ran && said "'HEAVY=lots'" && said "'NOPE=1'" && test ! -e ran
+
+#@section{windows}
+win() { printf '#!/bin/sh\nprintf %s\n' "'\"(PDH-CSV 4.0)\",\"a\",\"b\"\r\n\"12/23/2026 15:23:53.426\",\"${1}.5\",\"${2}.0\"\r\n'" > "${S}/tp"; chmod +x "${S}/tp"; DOORMAN_TYPEPERF="${S}/tp"; export DOORMAN_TYPEPERF; }
+fresh; win 95 3000; go heavy x:b | grep "^90 .*CPU 95%" >/dev/null
+fresh; win 20 300; go heavy x:b | grep "^90 .*Windows has 300 MB free" >/dev/null
+fresh; cpu 50; win 55 3000; test X"$(go heavy x:b)" = X"0 ran"
+#one that does not answer stops nobody
+fresh; printf '#!/bin/sh\nsleep 60\n' > "${S}/tp"; chmod +x "${S}/tp"; test X"$(DOORMAN_TYPEPERF="${S}/tp" DOORMAN_WINDOWS_S=1 go heavy x:b)" = X"0 ran"
+
+#@section{slots}
+fresh; hold heavy a:build; go heavy b:build | grep "^90 .*a:build (2 cpus" >/dev/null
+test X"$(go quick b:tests)" = X"0 ran"
+drop -9; test X"$(go heavy b:build)" = X"0 ran"
+fresh; hold quick a:tests; go quick b:tests | grep "^90 .*1 quick job(s) running" >/dev/null
+go heavy a:tests | grep "^90 .*a:tests is already running" >/dev/null
+test X"$(go heavy b:build)" = X"0 ran"
+drop; fresh; cpu 40; hold heavy a:build; go quick b:tests | grep "^90 .*2 cpus just given" >/dev/null
+drop; doorman status > "${S}/out"; said "no slot is held"
+#eight starts at one instant: one gets in, and stays until the other seven were answered
+fresh; : > "${S}/rc"; printf '#!/bin/sh\necho in >> %s\nn=0; while [ "$(wc -l < %s)" -lt 7 ] && [ "$n" -lt 300 ]; do sleep 0.1; n=$((n + 1)); done\n' "${S}/in" "${S}/rc" > "${S}/first"; chmod +x "${S}/first"
+for n in 1 2 3 4 5 6 7 8; do ( doorman run --class heavy --kind "r${n}:b" -- "${S}/first" 2>/dev/null; echo "${?}" >> "${S}/rc" ) & done; wait
+test X"$(wc -l < "${S}/in" | tr -d ' ')" = X"1" && test X"$(grep -c '^90$' "${S}/rc")" = X"7"
+#a child that outlives its killed parent still loads the machine, and keeps the slot until it ends
+fresh; { doorman run --class heavy --kind a:build -- sh -c "sh -c 'echo > ${S}/up; until [ -e ${S}/end ]; do sleep 0.1; done'; :" & HOLDER="${!}"; }
+until [ -e "${S}/up" ]; do sleep 0.05; done; drop -9; go heavy b:build | grep "^90 " >/dev/null
+: > "${S}/end"; sleep 0.5; test X"$(go heavy b:build)" = X"0 ran"
+#a closed terminal
+fresh; printf '%s\n' 'import glob, os, pty, sys, time' 'pid, fd = pty.fork()' 'if pid == 0: os.execvp("doorman", ["doorman", "run", "--class", "heavy", "--kind", "a:build", "--", "sleep", "300"])' 'while not glob.glob(sys.argv[1] + "/slots/*"): time.sleep(0.05)' 'time.sleep(0.3); os.close(fd); os.waitpid(pid, 0)' > close.py
+python3 -I close.py "${S}/dir" && test X"$(go heavy b:build)" = X"0 ran"
+
+#@section{forever}
+#nothing is stopped for good: an old slot, a stack that stays up, no place for the slots, a figure that does not read
+fresh; hold heavy a:build; sed -i "s/start=[0-9]*/start=$(($(date +%s) - 10801))/" "${S}"/dir/slots/*; test X"$(go heavy b:build)" = X"0 ran"
+drop; fresh; { doorman run --class heavy --kind a:up --ttl 1 -- sleep 300 & HOLDER="${!}"; }; sleep 2; test X"$(go heavy b:build)" = X"0 ran"
+drop; fresh; DOORMAN_DIR=/proc/nope; go heavy x:b > /dev/null; said ran && said unguarded && test X"$(field 3) $(field 7)" = X"unjudged no-slots"
+fresh; echo garbage > "${S}/proc/meminfo"; test X"$(go heavy x:b)" = X"0 ran"
+awk -F "\\t" '$3 == "unjudged" && $7 == "unreadable" { f = 1 } END { exit !f }' "${S}/log/log"
+fresh; : > "${S}/file"; test X"$(DOORMAN_LOG="${S}/file/log" go heavy x:b)" = X"0 ran"
+
+#@section{inside}
+fresh; test X"$(doorman run --class heavy --kind a:t -- doorman run --class heavy --kind a:t:db -- echo ran)" = X"ran"
+fresh; test X"$(doorman run --class quick --kind a:t -- sh -c 'echo "${DOORMAN_CPUS} $((DOORMAN_PID == $$))"')" = X"2 1"
+fresh; hold heavy a:build; DOORMAN_PID="${$}" DOORMAN_SLOT="$(echo "${S}"/dir/slots/*)" go heavy b:build | grep "^90 " >/dev/null
+drop; fresh; test X"$(doorman run --class quick --kind a:t -- nice)" = X"$(n=$(($(nice) + 10)); echo $((n > 19 ? 19 : n)))"
+fresh; test X"$(doorman run --class quick --kind a:t -- nproc)" = X"$(n="$(nproc)"; echo $((n < 2 ? n : 2)))"
+#a script that calls this on itself gets past it once, guarded or not
+self() { printf '#!/bin/sh\n[ "${DOORMAN_PID}" = "$$" ] || exec doorman run --class heavy --kind a:self -- "$0"\necho ran\n' > "${S}/self"; chmod +x "${S}/self"; timeout 10 "${S}/self" 2>/dev/null; }
+fresh; test X"$(self)" = X"ran"
+fresh; kernel 6.8.0-45-generic; test X"$(self)" = X"ran"
+fresh; test X"$(DOORMAN_DIR=/proc/nope self)" = X"ran"
+
+#@section{guarded}
+#a server is not guarded and leaves no log. CI=true in the shell of a machine that is does not count
+fresh; kernel 6.8.0-45-generic; cpu 99; load 99.00; test X"$(go heavy x:b)" = X"0 ran" && test ! -e "${S}/log"
+fresh; cpu 99; CI=true go heavy x:b | grep "^90 " >/dev/null
+fresh; kernel 6.8.0-45-generic; echo ENFORCE=1 > "${S}/conf"; cpu 99; go heavy x:b | grep "^90 " >/dev/null
+
+#@section{wait}
+fresh; cpu 90; { ( sleep 1.5; cpu 10 ) & }; DOORMAN_WAIT=20 go quick x:t > /dev/null; said ran && said "waiting up to 20 s for room" && test "$(awk -F "\\t" '$3 == "accepted" { print $10 }' "${S}/log/log")" -ge 1
+fresh; cpu 90; DOORMAN_WAIT=2 go quick x:t | grep "90 " >/dev/null
+fresh; cpu 90; doorman run --class heavy --kind x:l --wait 1 -- true 2>&1 | grep "waiting up to 1 s" >/dev/null
+fresh; DOORMAN_WAIT=forever go quick x:t | grep "^2 " >/dev/null
+
+#@section{pass}
+fresh; doorman pass because 2>/dev/null; test X"${?}" = X"2" && test ! -e "${S}/dir/pass"
+printf '%s\n' 'import os, pty, re, sys' 'pid, fd = pty.fork()' 'if pid == 0: os.execvp("doorman", ["doorman", "pass", "a demo", "today"])' 'seen = b""' 'while not re.search(rb"type \d{4}: ", seen): seen += os.read(fd, 1024)' 'os.write(fd, re.search(rb"type (\d{4})", seen)[1] + b"\n")' 'try:' '    while os.read(fd, 1024): pass' 'except OSError: pass' 'sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))' > pass.py
+cpu 99; python3 -I pass.py && go heavy x:b > /dev/null; said ran && test X"$(awk -F "\\t" '$3 == "passed" { print $13 }' "${S}/log/log")" = X"a demo today"
+go heavy y:b | grep "^90 " >/dev/null
+echo "$(($(date +%s) - 1)) old" > "${S}/dir/pass"; go heavy y:b | grep "^90 " >/dev/null
+
+#@section{log}
+#a line each, with what was seen, and one more when it ends: a kill -9 included. The command is never there
+fresh; TZ=Pacific/Kiritimati doorman run --class quick --kind a:t -- sh -c 'sleep 1; : s3cret'; for n in $(seq 40); do test X"$(lines ended)" = X"1" && break; sleep 0.1; done
+test X"$(lines accepted)" = X"1" && test X"$(lines ended)" = X"1" && test "$(field 10)" -ge 1 && ! grep s3cret "${S}/log/log" && ! grep '+14' "${S}/log/log"
+awk -F "\\t" '$3 == "accepted" && $8 == 25 && $9 == 8000 && NF == 13 { a = $12 } $3 == "ended" && $12 == a { f = 1 } END { exit !f }' "${S}/log/log"
+fresh; hold heavy a:build; cpu 80; go heavy b:build > /dev/null; test X"$(field 3) $(field 7) $(field 8) $(field 11)" = X"refused jobs,cpu+40 95 a:build"
+drop -9; for n in $(seq 40); do test X"$(lines ended)" = X"1" && break; sleep 0.1; done; test X"$(lines ended)" = X"1"
+#who writes at the same time mixes no line, and a full log is turned over once
+fresh; cpu 90; for n in $(seq 12); do go quick "k${n}:t" > /dev/null & done; wait; test X"$(awk -F "\\t" 'NF == 13 && $3 == "refused"' "${S}/log/log" | wc -l | tr -d ' ')" = X"12"
+awk 'BEGIN { for (i = 0; i < 20001; i++) print "0123456789012345678901234567890123456789012345678" }' >> "${S}/log/log"; go quick x:t > /dev/null; test X"$(wc -l < "${S}/log/log" | tr -d ' ')" = X"1" && test -s "${S}/log/log.1"
+#a pipe is not kept waiting by who waits for the end
+fresh; test X"$(doorman run --class heavy --kind a:t -- sh -c 'sleep 300 >/dev/null 2>&1 & echo "${!}"' | { read -r p; kill "${p}"; echo "${p:+read}"; })" = X"read"
+
+#@section{stats}
+fresh; doorman stats | grep "nothing asked yet" >/dev/null
+#the log of an afternoon: AGO DECISION WHO KIND CLASS RULES CPU MB SECONDS ID
+at() { mkdir -p "${S}/log"; t="$(($(date +%s) - ${1}))"; printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t-\t%s\t\n" "${t}" "$(date -d "@${t}" "+%Y-%m-%d %H:%M:%S %Z")" "${2}" "${3}" "${4}" "${5}" "${6}" "${7}" "${8}" "${9}" "${10}" >> "${S}/log/log"; }
+at 200000 accepted doorman old:t quick - 1 1 0 z
+at 900 accepted doorman a:t quick - 30 6000 0 i1; at 800 ended doorman a:t quick - - - 100 i1; at 700 accepted doorman a:t quick - 50 5000 30 i2; at 600 ended doorman a:t quick - - - 50 i2
+at 500 refused doorman a:suite heavy remote 40 6000 0 i3; at 400 refused doorman a:t quick cpu+4 79 5000 0 i4; at 300 refused doorman b:image heavy cpu+8,memory+400 68 4100 0 i5; at 200 refused doorman b:image heavy cpu+8,memory+900 68 3600 0 i6; at 100 unjudged doorman c:x heavy unreadable - - 0 i7; at 50 denied hook docker-run - - - - 0 i8
+doorman stats > "${S}/out"; test X"${?}" = X"0"
+said "requests: 7, 2 accepted (29%), 4 refused (57%), 1 not judged (14%)" && said "denied by the hook, before they got here: 1 (docker-run 1)" && said "waited for room: 1, 30 s on average"
+tr -s ' ' < "${S}/out" > "${S}/o2" && grep "^ it can run elsewhere 1 25%" "${S}/o2" >/dev/null && grep "^ cpu busy 3 75%" "${S}/o2" >/dev/null
+grep "^near misses: 2," "${S}/o2" >/dev/null && grep "^ cpu busy 2 by 6 points (4 to 8)" "${S}/o2" >/dev/null && grep "^ memory 1 by 400 MB" "${S}/o2" >/dev/null
+grep "^a:t quick 3 2 1 1 min 15 s 1 min 40 s" "${S}/o2" >/dev/null && grep "^b:image heavy 2 0 2 - -" "${S}/o2" >/dev/null && ! grep old:t "${S}/o2"
+grep "^when it let in 40% (30 to 50) 5500 MB (5000 to 6000)" "${S}/o2" >/dev/null && grep "^when it refused 64% (40 to 79) 4675 MB (3600 to 6000)" "${S}/o2" >/dev/null
+doorman stats --since 7d | grep old:t >/dev/null && doorman stats --since 4m | grep "^requests: 2," >/dev/null
+test X"$(doorman stats --raw | wc -l | tr -d ' ')" = X"10" && doorman stats --raw | head -1 | grep "^20.*accepted" >/dev/null
+#the log before this one counts too
+mv "${S}/log/log" "${S}/log/log.1"; at 10 accepted doorman a:t quick - 30 6000 0 j1; doorman stats | grep "^requests: 8," >/dev/null
+doorman stats --since yesterday 2>/dev/null; test X"${?}" = X"2"
+doorman stats --since 2>/dev/null; test X"${?}" = X"2"
+
+#@section{calls}
+fresh; go huge a:b | grep "^2 " >/dev/null
+fresh; go heavy 'a b' | grep "^2 " >/dev/null
+fresh; doorman run --class heavy --kind a:b 2>/dev/null; test X"${?}" = X"2"
+fresh; doorman run --class heavy --kind a:b --cpus x -- true 2>/dev/null; test X"${?}" = X"2"
+fresh; hold heavy a:build; doorman status > "${S}/out"; said "slot: a:build heavy 2 cpus" && said "HEAVY_MAX_CPU=60"
+drop
+@end
+
 @begin{exec-wrapper}
 exec-wrapper; test X"${?}"                              = X"1"
 exec-wrapper -h; test X"${?}"                           = X"0"
