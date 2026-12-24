@@ -454,6 +454,10 @@ grep "^a:t quick 3 2 1 1 min 15 s 1 min 40 s" "${S}/o2" >/dev/null && grep "^b:i
 grep "^when it let in 40% (30 to 50) 5500 MB (5000 to 6000)" "${S}/o2" >/dev/null && grep "^when it refused 64% (40 to 79) 4675 MB (3600 to 6000)" "${S}/o2" >/dev/null
 doorman stats --since 7d | grep old:t >/dev/null && doorman stats --since 4m | grep "^requests: 2," >/dev/null
 test X"$(doorman stats --raw | wc -l | tr -d ' ')" = X"10" && doorman stats --raw | head -1 | grep "^20.*accepted" >/dev/null
+#what somebody else denied, as doorman-hook does
+fresh; doorman denied hook docker-build && test X"$(field 3) $(field 4) $(field 5)" = X"denied hook docker-build" && doorman stats | grep "denied by the hook, before they got here: 1 (docker-build 1)" >/dev/null
+doorman denied hook 'a b'; test X"${?}" = X"2"
+at 200 refused doorman b:image heavy cpu+8 68 3600 0 i6; at 100 unjudged doorman c:x heavy unreadable - - 0 i7; for n in 1 2 3 4 5; do at 90 accepted doorman a:t quick - 30 6000 0 "h${n}"; done
 #the log before this one counts too
 mv "${S}/log/log" "${S}/log/log.1"; at 10 accepted doorman a:t quick - 30 6000 0 j1; doorman stats | grep "^requests: 8," >/dev/null
 doorman stats --since yesterday 2>/dev/null; test X"${?}" = X"2"
@@ -466,6 +470,113 @@ fresh; doorman run --class heavy --kind a:b 2>/dev/null; test X"${?}" = X"2"
 fresh; doorman run --class heavy --kind a:b --cpus x -- true 2>/dev/null; test X"${?}" = X"2"
 fresh; hold heavy a:build; doorman status > "${S}/out"; said "slot: a:build heavy 2 cpus" && said "HEAVY_MAX_CPU=60"
 drop
+@end
+
+@begin{doorman-hook}
+mkdir home && HOME="${PWD}/home" && export HOME && unset XDG_STATE_HOME DOORMAN_LOG
+doorman-hook --help >/dev/null; test X"${?}"                   = X"0"
+test X"$(doorman-hook --help | head -1)"                       = X"Usage: doorman-hook [--say TEXT] < CALL"
+#KIND COMMAND [WHAT]: it is heavy, of that kind, and WHAT is the part of it that is
+heavy() { found="$(doorman-hook --check "${2}")"; test X"${?}" = X"1" && test X"${found%% *}" = X"${1}" && test X"${3:-${found#* }}" = X"${found#* }"; }
+free() { doorman-hook --check "${1}" > said; test X"${?}$(cat said)" = X"0"; }
+
+#@section{heavy}
+heavy docker-build 'docker build -t a .'
+heavy docker-build 'docker buildx build --push .'
+heavy docker-build 'docker compose -f a.yml build web'
+heavy docker-build 'docker compose up -d --build'
+heavy docker-load 'docker load -i a.tar'
+heavy docker-load 'gunzip -c a.tar.gz | docker load' 'docker load'
+heavy docker-pull 'docker pull debian:13'
+heavy go-build 'go build -o out/a ./cmd/a'
+heavy go-build 'go build ./...'
+heavy go-test 'go test ./...'
+heavy go-test 'cd /a/b && GOFLAGS=-mod=mod nice -n 10 go test -count=1 ./... 2>&1 | tail -5' 'go test -count=1 ./...'
+heavy go-vet "docker run --rm --cpus 2 -v \"\${PWD}\":/src -w /src golang:1 sh -c 'gofmt -l .; go vet ./... && go test ./...'" 'go vet ./...'
+heavy go-test 'docker run --rm -it -e A=b --name x -v/a:/b golang:1 go test ./...' 'go test ./...'
+heavy pytest 'docker exec -e A=b web python -m pytest tests/ -q' 'python -m pytest tests/ -q'
+heavy pytest 'docker compose -f a.yml exec -T web pytest -x' 'pytest -x'
+heavy pytest 'pytest'
+heavy cargo-build 'cargo build --release'
+heavy cargo-test 'cargo +nightly test --all'
+heavy gradle './gradlew :app:assembleDebug'
+heavy browser 'npx playwright test'
+heavy browser 'docker run --rm -v "${PWD}":/w mcr.microsoft.com/playwright:v1 node shots.js'
+heavy browser 'npx --yes hyperframes@0.8.217 render'
+heavy vitest 'npx vitest run'
+heavy tsc 'npx tsc --noEmit'
+heavy npm-build 'npm --prefix web run build'
+heavy docker-build 'x="$(docker build -q .)"; echo "${x}"' 'docker build -q .'
+heavy docker-build 'echo "image: $(docker build -q .)"' 'docker build -q .'
+heavy docker-build 'x=`docker build -q .`' 'docker build -q .'
+heavy docker-build 'if ! docker image inspect a >/dev/null 2>&1; then docker build -t a .; fi' 'docker build -t a .'
+heavy docker-build 'for i in 1 2; do timeout -k 5 60 docker build . > "log ${i}"; done' 'docker build .'
+heavy docker-build 'bash -lc "cd a; docker build ."' 'docker build .'
+heavy docker-build "$(printf 'cat > Dockerfile <<EOF\nFROM a\nEOF\ndocker build .')" 'docker build .'
+heavy docker-build 'case a in a) docker build . ;; esac' 'docker build .'
+heavy docker-build 'echo $((1 + 2)); (docker build .)' 'docker build .'
+heavy docker-build 'cat <<< "a" && docker build .' 'docker build .'
+
+#@section{free}
+#words that are not commands
+free 'git commit -m "docker build . is heavy; go test ./... too"'
+free "git commit -m 'run \$(docker build .) by hand'"
+free 'grep -rn "docker build\|go test ./..." scripts | head'
+free "rg 'npx playwright test' ."
+free 'echo docker build . # docker build .'
+free "$(printf 'cat > note.md <<"EOF"\ndocker build .\ngo test ./...\nEOF\ngit add note.md')"
+free "$(printf 'python3 - <<-EOF\n\tdocker build .\n\tEOF\necho done')"
+free "sed -i 's/docker build/podman build/' a.sh"
+free 'ls docker build'
+#what somebody else runs, or lets in
+free './scripts/run.sh dev tests'
+free './scripts/run.sh dev tests remote'
+free 'scripts/run.sh dev build && scripts/run.sh dev tests remote -run X'
+free "~/pool/scripts/nodes.sh run --kind a:b --tree . -- 'docker build . && go test ./...'"
+free '"${POOL}/scripts/nodes.sh" job wait "${JOB}"; "${POOL}/scripts/nodes.sh" job get "${JOB}"'
+free './scripts/nodes.sh claim --kind a:b; ./scripts/nodes.sh rsync --claim a -- -az ./ :a/; ./scripts/nodes.sh release --claim a'
+free 'nodes.sh status; nodes.sh green --kind a:b --ref c; nodes.sh cache list; nodes.sh stats'
+free "ssh root@host 'docker build . && docker load < a'"
+free 'doorman run --class heavy --kind a:b --cpus 4 -- docker build .'
+#docker that looks, stops or reads
+free 'docker ps -a; docker images; docker logs --tail 40 web; docker inspect web; docker stats --no-stream'
+free 'docker stop web && docker rm web; docker image rm a; docker volume ls; docker system df'
+free 'docker compose ps; docker compose logs -f web; docker compose down; docker compose restart web; docker compose up -d'
+free 'docker exec web ls /app; docker exec -it db psql -c "select 1"; docker compose exec -T web alembic heads'
+free 'docker buildx ls; docker builder du; docker build --help'
+free 'docker run --rm alpine ls; docker pull alpine:3.22; docker pull -q bash:3.2'
+free "docker run --rm -v \"\${PWD}\":/s -w /s golang:1 gofmt -w internal"
+free 'docker run --rm -v "${PWD}":/mnt koalaman/shellcheck:stable a.sh'
+#a test, a package or a file by its name
+free 'go test ./internal/web -run TestA'
+free 'go test -run TestA ./...'
+free 'go vet ./internal/web; go build ./internal/web; go version; go env GOPATH'
+free "docker run --rm --cpus 2 golang:1 sh -c 'go test ./internal/web -count=1 -v'"
+free 'python3 -m pytest tests/unit/test_a.py -q; pytest -k name; pytest tests/a.py::test_b'
+free 'docker compose exec -T web python -m pytest tests/test_x.py'
+free 'npx vitest run src/a.test.ts; npx tsc --version; npx pyright a.py; npm ci; npm run lint; npm test -- src/a.test.ts'
+free 'cargo test name; cargo --version; ./gradlew --version; npx playwright --version'
+free 'python3 a.py; node a.js; git status; make -n; ls'
+free ''
+
+#@section{call}
+#what it answers, and what it leaves in the log of doorman
+call() { jq -n --arg c "${1}" '{hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c, description: "d"}}' | doorman-hook ${2:+--say "${2}"}; }
+call 'docker build .' 'Or on the pool.' > said; test X"${?}" = X"0"
+test X"$(jq -r '.hookSpecificOutput.hookEventName + " " + .hookSpecificOutput.permissionDecision' said)" = X"PreToolUse deny"
+jq -r .hookSpecificOutput.permissionDecisionReason said | grep "'docker build .' is heavy work.*doorman run --class heavy.*Or on the pool.$" >/dev/null
+awk -F "\\t" 'END { exit !($3 == "denied" && $4 == "hook" && $5 == "docker-build") }' "${HOME}/.local/state/doorman/log"
+test X"$(call 'git commit -m "docker build ."')" = X"" && test X"$(call 'git status')" = X"" && test X"$(wc -l < "${HOME}/.local/state/doorman/log" | tr -d ' ')" = X"1"
+#trouble stops nobody, and is written down: no JSON, no jq, no awk, no place for a log
+test X"$(echo garbage | doorman-hook; echo "${?}")" = X"0" && grep "no JSON" "${HOME}/.local/state/doorman/errors" >/dev/null
+test X"$(doorman-hook < /dev/null; echo "${?}")" = X"0"
+mkdir less && for c in sh cat date mkdir printf doorman jq; do ln -s "$(command -v "${c}")" "less/${c}"; done
+test X"$(call 'docker build .' > in; jq -n '{tool_input: {command: "docker build ."}}' > in; PATH="${PWD}/less" "$(command -v doorman-hook)" < in; echo "${?}")" = X"0" && grep "could not be read" "${HOME}/.local/state/doorman/errors" >/dev/null
+rm less/jq; test X"$(PATH="${PWD}/less" "$(command -v doorman-hook)" < in; echo "${?}")" = X"0" && grep "no jq" "${HOME}/.local/state/doorman/errors" >/dev/null
+: > file; DOORMAN_LOG="${PWD}/file/log" call 'docker build .' | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null
+#a command of a hundred kilobytes is read, or let through, in good time
+awk 'BEGIN { printf "cat > a <<EOF\n"; for (i = 0; i < 2000; i++) print "docker build . and fifty more characters of a file"; print "EOF\ndocker build ." }' > big
+call "$(cat big)" | grep deny >/dev/null
 @end
 
 @begin{exec-wrapper}

@@ -1,0 +1,300 @@
+#!/bin/sh
+#description: Claude Code hook, no heavy command by hand where doorman cannot see it
+
+#doorman counts what is run through it, and a session that types "docker build"
+#goes around it. This is a PreToolUse hook for Bash: it reads the call on stdin
+#and denies a command that builds, compiles, opens a browser or runs a whole
+#suite right there, saying what to do instead. Everything else gets no answer,
+#which is how a hook has no opinion.
+#
+#the command is read the way a shell would read it, so what matters is what
+#would run: a heavy word in a string, a heredoc, a comment, a grep pattern or a
+#commit message is a word, and one inside $(), a pipe or sh -c is a command.
+#Whatever is run by something else is that thing's business: a script, ssh, a
+#remote runner, doorman itself.
+#
+#it is in the way of every command of every session, so when in doubt, or in
+#trouble, it lets it through; trouble goes to the file errors, next to
+#doorman's log. A denial is a line of that log, so doorman stats counts it.
+
+DOORMAN_LOG="${DOORMAN_LOG:-${XDG_STATE_HOME:-${HOME}/.local/state}/doorman/log}"
+
+_usage() {
+    printf "%s\\n" "Usage: doorman-hook [--say TEXT] < CALL" \
+        "       doorman-hook --check COMMAND" \
+        "Claude Code PreToolUse hook: deny heavy commands typed by hand." \
+        "" \
+        "  --say TEXT       one more sentence for who is denied: where else to run it" \
+        "  --check COMMAND  say what is heavy in COMMAND and exit 1, or nothing and 0" \
+        "  -h, --help       show this message and exit" \
+        "" \
+        "Heavy: docker build, load, pull and compose's; go build of a program, and test or" \
+        "vet over a whole tree; cargo and gradle; pytest, vitest, tsc or pyright with nothing" \
+        "named; browsers' suites. The same inside docker run, docker exec or sh -c." \
+        "" \
+        "Setup, in ~/.claude/settings.json, under hooks.PreToolUse:" \
+        '  {"matcher": "Bash", "hooks": [{"type": "command", "command": "doorman-hook", "timeout": 5}]}'
+}
+
+_trouble() { #never in the way: what went wrong is written down and that is all
+    { mkdir -p "${DOORMAN_LOG%/*}" && printf "%s\\n" \
+        "$(unset TZ; date "+%Y-%m-%d %H:%M:%S %Z") doorman-hook: ${*}" >> "${DOORMAN_LOG%/*}/errors"; } 2>/dev/null
+    return 0
+}
+
+_heavy() { #a command on stdin -> "KIND WORDS" of the first heavy thing in it, or nothing
+    awk '
+#T is the text, P where it is read, L its length. A command is an array of
+#words with the quotes taken out. FOUND is the first heavy one
+function base(w) { sub(/^.*\//, "", w); return w }
+function skip_to(what, i) { i = index(substr(T, P), what); P = i ? P + i - 1 + length(what) : L + 1; return i }
+
+function quoted(   w, c, d) { #after a ", up to its pair
+    w = ""
+    while (P <= L) {
+        c = substr(T, P, 1); d = substr(T, P + 1, 1)
+        if (c == "\"") { P++; return w }
+        if (c == "\\") { w = w (index("$`\"\\", d) ? d : (d == "\n" ? "" : c d)); P += 2; continue }
+        if (c == "$" && d == "(") { inner(); w = w "$()"; continue }
+        if (c == "`") { P++; list("`"); w = w "$()"; continue }
+        w = w c; P++
+    }
+    return w
+}
+function inner() { #at a $(
+    if (substr(T, P, 3) == "$((") { P += 3; skip_to("))"); return }
+    P += 2; list(")")
+}
+function heredocs(   k, line, e) { #the bodies that begin on this line are nobody'\''s commands
+    for (k = 1; k <= docs; k++)
+        while (P <= L) {
+            e = index(substr(T, P), "\n"); line = e ? substr(T, P, e - 1) : substr(T, P)
+            P = e ? P + e : L + 1
+            if (strip[k]) sub(/^\t+/, "", line)
+            if (line == doc[k]) break
+        }
+    docs = 0
+}
+
+function list(close_,   W, n, w, has, drop, c, d, e, i) { #commands, up to what closes them
+    n = 0; w = ""; has = 0; drop = 0
+    while (P <= L) {
+        if (FOUND != "") return
+        c = substr(T, P, 1); d = substr(T, P + 1, 1)
+        if (c == "`" && close_ == "`") { P++; break }
+        if (c == "\\") { if (d != "\n") { w = w d; has = 1 } P += 2; continue }
+        if (c == "'\''") { P++; i = P; skip_to("'\''"); w = w substr(T, i, P - i - 1); has = 1; continue }
+        if (c == "\"") { P++; w = w quoted(); has = 1; continue }
+        if (c == "$" && d == "(") { inner(); w = w "$()"; has = 1; continue }
+        if (c == "$" && d == "{") { i = P; skip_to("}"); w = w substr(T, i, P - i); has = 1; continue }
+        if (c == "`") { P++; list("`"); w = w "$()"; has = 1; continue }
+        if (c == "#" && !has) { e = index(substr(T, P), "\n"); P = e ? P + e - 1 : L + 1; continue }
+        if (c == "<" && d == "<" && substr(T, P + 2, 1) != "<") {
+            if (has && w !~ /^[0-9]+$/) { if (!drop) W[++n] = w; drop = 0 }
+            w = ""; has = 0; P += 2; docs++; strip[docs] = 0
+            if (substr(T, P, 1) == "-") { strip[docs] = 1; P++ }
+            while (substr(T, P, 1) ~ /[ \t]/) P++
+            e = ""
+            while (P <= L && substr(T, P, 1) !~ /[ \t\n;&|<>()]/) { e = e substr(T, P, 1); P++ }
+            gsub(/["'\''\\]/, "", e); doc[docs] = e; continue
+        }
+        if (c == "<" || c == ">" || (c == "&" && d == ">")) { #where it goes is no word of it
+            if (has && w !~ /^[0-9]+$/) { if (!drop) W[++n] = w; drop = 0 }
+            w = ""; has = 0
+            if (d == "(") { P += 2; list(")"); continue }
+            while (substr(T, P, 1) ~ /[<>&|]/) P++
+            drop = 1; continue
+        }
+        if (c == " " || c == "\t") { if (has) { if (!drop) W[++n] = w; drop = 0 } w = ""; has = 0; P++; continue }
+        if (c == "\n" || c == ";" || c == "&" || c == "|" || c == "(" || c == ")") {
+            if (has && !drop) W[++n] = w
+            w = ""; has = 0; drop = 0
+            if (c == ")" && close_ != ")") n = 0 #the pattern of a case
+            command(W, 1, n); n = 0; P++
+            if (c == "\n") heredocs()
+            if (c == "(") list(")")
+            if (c == ")" && close_ == ")") return
+            continue
+        }
+        w = w c; has = 1; P++
+    }
+    if (has && !drop) W[++n] = w
+    command(W, 1, n)
+}
+
+function script(s,   t, p, l) { #what a shell is given with -c
+    t = T; p = P; l = L; T = s; P = 1; L = length(T); list(""); T = t; P = p; L = l
+}
+function found(kind, W, i, n,   s) {
+    if (FOUND != "") return
+    for (s = W[i]; ++i <= n && length(s) < 60;) s = s " " W[i]
+    gsub(/[\n\t]+/, " ", s); FOUND = kind " " substr(s, 1, 80)
+}
+#nothing named but options, or a name that is the whole of it
+function whole(W, i, n) {
+    for (; i <= n; i++) {
+        if (W[i] ~ /^(-k|-m|-t|--testNamePattern|--lf|--last-failed|--version|--help|-h|-V|--collect-only|--co|-p|--project)$/) return 0
+        if (W[i] !~ /^-/ && W[i] !~ /^(\.|\.\/|tests?|tests?\/|src|src\/|run)$/) return 0
+    }
+    return 1
+}
+
+function command(W, i, n,   c, j, k) {
+    #what comes before a command and is not it
+    while (i <= n) {
+        c = base(W[i])
+        if (W[i] ~ /^[A-Za-z_][A-Za-z_0-9]*\+?=/ || c ~ /^(if|then|else|elif|do|while|until|!|\{|\}|time|nohup|exec|command|builtin|setsid|rtk|proxy)$/) { i++; while (i <= n && c ~ /^(time|exec|command|setsid)$/ && W[i] ~ /^-/) { if (W[i] ~ /^-[vV]$/) return; i++ } continue }
+        if (c ~ /^(nice|ionice|timeout|taskset|stdbuf|sudo|env|xargs|chrt)$/) {
+            i++
+            while (i <= n && (W[i] ~ /^-/ || (c == "env" && W[i] ~ /=/))) i += (W[i] ~ /^-(n|c|k|s|u|p|g|I|P|L|d|S)$/ && !(c == "ionice" && W[i] == "-t")) ? 2 : 1
+            if (c == "timeout" || c == "chrt" || (c == "taskset" && W[i] ~ /^(0x)?[0-9a-f]+$/)) i++
+            continue
+        }
+        break
+    }
+    if (i > n || FOUND != "") return
+    c = base(W[i])
+    if (c ~ /^(sh|bash|dash|zsh|ash)$/) {
+        for (j = i + 1; j <= n && W[j] ~ /^[-+]/; j++) if (W[j] ~ /^-[a-z]*c$/) { script(W[j + 1]); return }
+        return
+    }
+    if (c == "eval") { k = ""; for (j = i + 1; j <= n; j++) k = k " " W[j]; script(k); return }
+    if (c == "docker" || c == "podman") { docker(W, i, n); return }
+    if (c == "docker-compose") { compose(W, i, i + 1, n); return }
+    if (c == "go") { go(W, i, n); return }
+    if (c == "cargo") {
+        j = i + 1; if (W[j] ~ /^\+/) j++
+        if (W[j] ~ /^(build|b|check|c|clippy|install|bench|doc|run|r)$/) found("cargo-" W[j], W, i, n)
+        else if (W[j] ~ /^(test|t|nextest)$/) { for (k = j + 1; k <= n && W[k] != "--"; k++) if (W[k] !~ /^-/ && W[k - 1] !~ /^(-p|--package|--features|--target|--manifest-path|-j)$/ && W[k] != "run") return; found("cargo-test", W, i, n) }
+        return
+    }
+    if (c ~ /^gradlew?$/) {
+        for (j = i + 1; j <= n; j++) if (W[j] ~ /^(--version|-v|--stop|--status|--help|-h|help|tasks|projects|properties|dependencies|:?[a-zA-Z:]*:(tasks|dependencies))$/) return
+        found("gradle", W, i, n); return
+    }
+    if (c ~ /^python[0-9.]*$/) {
+        for (j = i + 1; j < n && W[j] ~ /^-[A-Za-z]+$/ && W[j] !~ /^-[A-Za-z]*[mc]$/; j++);
+        if (W[j] ~ /^-[A-Za-z]*m$/ && W[j + 1] == "pytest" && whole(W, j + 2, n)) found("pytest", W, i, n)
+        return
+    }
+    if (c ~ /^(npx|bunx|pnpx)$/) { for (j = i + 1; j <= n && W[j] ~ /^-/; j++) if (W[j] ~ /^(-p|--package)$/) j++; node(W, i, j, n); return }
+    if (c ~ /^(npm|pnpm|yarn|bun)$/) {
+        for (j = i + 1; j <= n && W[j] ~ /^-/; j++) if (W[j] ~ /^(-w|-C|--prefix|--workspace)$/) j++
+        if (W[j] == "exec") { for (j++; j <= n && W[j] ~ /^-/; j++); node(W, i, j, n); return }
+        if (W[j] ~ /^(run|run-script)$/) j++; else if (W[j] !~ /^(test|t|build)$/) return
+        if (W[j] ~ /^(build|e2e|test:e2e|tests:e2e|typecheck|render)$/) found("npm-" W[j], W, i, n)
+        else if (W[j] ~ /^(test|t)$/ && whole(W, j + 1, n)) found("npm-test", W, i, n)
+        return
+    }
+    if (c == "pytest" || c == "py.test") { if (whole(W, i + 1, n)) found("pytest", W, i, n); return }
+    node(W, i, i, n)
+}
+function node(W, i, j, n,   c, v) { #commands that npx runs too
+    c = base(W[j]); sub(/@[^@\/]*$/, "", c); v = W[j + 1]
+    if (c == "playwright" && v == "test") found("browser", W, i, n)
+    else if (c == "hyperframes" && v ~ /^(check|render)$/) found("browser", W, i, n)
+    else if (c == "vitest" && v !~ /^(watch|dev|list|--version)$/ && whole(W, j + 1, n)) found("vitest", W, i, n)
+    else if (c == "jest" && whole(W, j + 1, n)) found("jest", W, i, n)
+    else if (c == "vite" && v == "build") found("vite-build", W, i, n)
+    else if (c ~ /^(tsc|tsgo|pyright|mypy)$/ && whole(W, j + 1, n)) found(c, W, i, n)
+}
+function go(W, i, n,   j, v, tree, named) {
+    for (j = i + 1; j <= n && W[j] ~ /^-/; j++) if (W[j] == "-C") j++
+    v = W[j]
+    if (v == "install") { found("go-" v, W, i, n); return }
+    if (v == "build") { #a package named and nothing linked is a check of that package
+        for (j++; j <= n; j++) {
+            if (W[j] ~ /^-o/ || W[j] ~ /\.\.\.$/ || W[j] ~ /(^|\/)cmd(\/|$)/) named = -9
+            if (W[j] ~ /^\.\/./) named++
+        }
+        if (named < 1) found("go-build", W, i, n)
+        return
+    }
+    if (v != "test" && v != "vet") return
+    for (j++; j <= n; j++) {
+        if (W[j] ~ /^--?(run|bench|fuzz|list)(=|$)/) return
+        if (W[j] ~ /\.\.\.$/) tree = 1
+    }
+    if (tree) found("go-" v, W, i, n)
+}
+function docker(W, i, n,   j, v) {
+    for (j = i + 1; j <= n && W[j] ~ /^-/; j++) if (W[j] ~ /^(-H|--host|-c|--context|--config|-l|--log-level)$/) j++
+    v = W[j]
+    if (v == "compose") { compose(W, i, j + 1, n); return }
+    if (v == "container" || v == "image" || v == "buildx" || v == "builder") {
+        if (v == "buildx" && W[j + 1] !~ /^(build|bake)$/) return
+        v = W[++j]
+    }
+    if (v == "build" || v == "bake") { for (; j <= n; j++) if (W[j] ~ /^(--help|--check)$/) return; found("docker-build", W, i, n) }
+    else if (v == "load") found("docker-load", W, i, n)
+    else if (v == "pull") { if (W[n] !~ /alpine|busybox|hello-world|distroless|slim|(^|\/)bash(:|$)|--help/) found("docker-pull", W, i, n) }
+    else if (v == "run") contained(W, i, j + 1, n, 1)
+    else if (v == "exec") contained(W, i, j + 1, n, 0)
+}
+function compose(W, i, j, n,   v, k) {
+    for (; j <= n && W[j] ~ /^-/; j++) if (W[j] ~ /^(-f|--file|-p|--project-name|--env-file|--profile|--project-directory|--ansi|--parallel)$/) j++
+    v = W[j]
+    if (v == "build") found("docker-build", W, i, n)
+    else if (v == "pull") found("docker-pull", W, i, n)
+    else if (v ~ /^(up|create|run)$/) {
+        for (k = j + 1; k <= n && W[k] ~ /^-/; k++) if (W[k] == "--build") { found("docker-build", W, i, n); return }
+        if (v == "up") for (; k <= n; k++) if (W[k] == "--build") { found("docker-build", W, i, n); return }
+        if (v == "run") contained(W, i, j + 1, n, 0)
+    }
+    else if (v == "exec") contained(W, i, j + 1, n, 0)
+}
+#what runs in a container is judged as if it ran here. J is where the options
+#of run or exec begin; after them comes the image or the container
+function contained(W, i, j, n, isrun,   entry, f, I, m, k) {
+    entry = ""
+    for (; j <= n && W[j] ~ /^-/; j++) {
+        f = W[j]
+        if (f ~ /^--entrypoint=/) { entry = substr(f, 14); continue }
+        if (f == "--entrypoint") { entry = W[++j]; continue }
+        if (f ~ /=/ && f ~ /^--/) continue
+        if (f ~ /^--(rm|init|privileged|read-only|detach|interactive|tty|publish-all|no-healthcheck|quiet|no-deps|no-TTY|use-aliases|service-ports|build|remove-orphans|quiet-pull|help)$/) continue
+        if (f ~ /^-[ditPTq]+$/) continue
+        if (f ~ /^-[a-zA-Z]./ && f !~ /^--/) continue #-v/a:/b
+        j++
+    }
+    if (j > n) return
+    m = 0
+    if (entry != "") I[++m] = entry
+    for (k = j + 1; k <= n; k++) I[++m] = W[k]
+    if (isrun && W[j] ~ /playwright|chrom|puppeteer/ && base(I[1]) ~ /^(node|npx|npm|bash|sh|chrome|chromium|google-chrome)$/ && !(I[1] ~ /sh$/ && I[3] ~ /^[ ]*(ls|cat|command|which|echo|npm (ci|install)) ?[^;&|]*$/) && I[2] != "--version") { found("browser", W, i, n); return }
+    command(I, 1, m)
+}
+{ text = text (NR > 1 ? "\n" : "") $0 }
+END { T = text; P = 1; L = length(T); docs = 0; FOUND = ""; list(""); if (FOUND != "") print FOUND }'
+}
+
+say=""
+case "${1:-}" in
+    -h|--help) _usage; exit 0 ;;
+    --check)   _found="$(printf "%s" "${2:-}" | _heavy)" || exit 2
+               [ -z "${_found}" ] && exit 0
+               printf "%s\\n" "${_found}"; exit 1 ;;
+    --say)     say="${2:-}" ;;
+    "")        ;;
+    *)         _trouble "unrecognized option '${1}'" ;; #a mistake in the settings stops nobody
+esac
+
+command -v jq >/dev/null || { _trouble "no jq, nothing is looked at"; exit 0; }
+_call="$(cat)"
+_command="$(printf "%s" "${_call}" | jq -r '.tool_input.command // empty' 2>/dev/null)" || {
+    _trouble "a call that is no JSON"; exit 0; }
+#almost every command has none of these words, and is not read any further
+case "${_command}" in
+    *docker*|*podman*|*"go "*|*cargo*|*gradle*|*pytest*|*py.test*|*npx*|*npm*|*yarn*|*bun*|*playwright*|\
+    *hyperframes*|*vitest*|*jest*|*vite*|*tsc*|*tsgo*|*pyright*|*mypy*) ;;
+    *) exit 0 ;;
+esac
+_found="$(printf "%s" "${_command}" | _heavy 2>/dev/null)" || { _trouble "a command that could not be read (${#_command} characters)"; exit 0; }
+[ -n "${_found}" ] || exit 0
+
+_kind="${_found%% *}"
+command -v doorman >/dev/null && doorman denied hook "${_kind}" </dev/null >/dev/null 2>&1
+jq -n --arg why "doorman: '${_found#* }' is heavy work typed by hand, which nobody counts (${_kind}). Use the project's own script, its remote form if it has one; name one test or package if that is enough; or: doorman run --class heavy --kind NAME --cpus N -- COMMAND, which lets it in when there is room and exits 90 when there is not.${say:+ ${say}}" \
+    '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $why}}' || \
+    _trouble "the denial of a ${_kind} could not be written"
+exit 0
