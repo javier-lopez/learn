@@ -175,6 +175,7 @@ _limits_read() { #the table, then the configuration over it, as ${L_KEY}
         #words: what a line has once the spaces are out
         set -f; set -- ${_limits_read__l}; set +f
         [ "${#}" -eq 0 ] && continue
+        case "${1}" in HOOK_*=*) continue ;; esac #doorman-hook's
         case "${_dm_nl}${_dm_limits}" in
             *"${_dm_nl}${1%%=*}="*)
                 [ "${#}" -eq 1 ] && _number "${1#*=}" && { \

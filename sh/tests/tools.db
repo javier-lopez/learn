@@ -473,7 +473,7 @@ drop
 @end
 
 @begin{doorman-hook}
-mkdir home && HOME="${PWD}/home" && export HOME && unset XDG_STATE_HOME DOORMAN_LOG
+mkdir home && HOME="${PWD}/home" && export HOME && unset XDG_STATE_HOME XDG_CONFIG_HOME DOORMAN_LOG DOORMAN_CONF
 doorman-hook --help >/dev/null; test X"${?}"                   = X"0"
 test X"$(doorman-hook --help | head -1)"                       = X"Usage: doorman-hook [--say TEXT] < CALL"
 #KIND COMMAND [WHAT]: it is heavy, of that kind, and WHAT is the part of it that is
@@ -499,7 +499,7 @@ heavy pytest 'docker compose -f a.yml exec -T web pytest -x' 'pytest -x'
 heavy pytest 'pytest'
 heavy cargo-build 'cargo build --release'
 heavy cargo-test 'cargo +nightly test --all'
-heavy gradle './gradlew :app:assembleDebug'
+heavy gradle './gradlew build'
 heavy browser 'npx playwright test'
 heavy browser 'docker run --rm -v "${PWD}":/w mcr.microsoft.com/playwright:v1 node shots.js'
 heavy browser 'npx --yes hyperframes@0.8.217 render'
@@ -545,19 +545,81 @@ free 'docker compose ps; docker compose logs -f web; docker compose down; docker
 free 'docker exec web ls /app; docker exec -it db psql -c "select 1"; docker compose exec -T web alembic heads'
 free 'docker buildx ls; docker builder du; docker build --help'
 free 'docker run --rm alpine ls; docker pull alpine:3.22; docker pull -q bash:3.2'
-free "docker run --rm -v \"\${PWD}\":/s -w /s golang:1 gofmt -w internal"
+free "docker run --rm -v \"\${PWD}\":/s -w /s golang:1-alpine gofmt -w internal"
 free 'docker run --rm -v "${PWD}":/mnt koalaman/shellcheck:stable a.sh'
 #a test, a package or a file by its name
 free 'go test ./internal/web -run TestA'
 free 'go test -run TestA ./...'
 free 'go vet ./internal/web; go build ./internal/web; go version; go env GOPATH'
-free "docker run --rm --cpus 2 golang:1 sh -c 'go test ./internal/web -count=1 -v'"
+free "docker run --rm --cpus 2 golang:1-alpine sh -c 'go test ./internal/web -count=1 -v'"
 free 'python3 -m pytest tests/unit/test_a.py -q; pytest -k name; pytest tests/a.py::test_b'
 free 'docker compose exec -T web python -m pytest tests/test_x.py'
 free 'npx vitest run src/a.test.ts; npx tsc --version; npx pyright a.py; npm ci; npm run lint; npm test -- src/a.test.ts'
 free 'cargo test name; cargo --version; ./gradlew --version; npx playwright --version'
 free 'python3 a.py; node a.js; git status; make -n; ls'
 free ''
+
+#@section{containers}
+#an image that is not a small one: what it runs may be a script nobody reads
+heavy container 'docker run --rm --cpus 2 -v "${PWD}":/w -w /w golang:1 sh t.sh' 'docker run ... golang:1 sh t.sh'
+heavy container 'nice docker run -d --name web -e A=b registry.example/a/web:dev' 'docker run ... registry.example/a/web:dev'
+heavy container 'podman run --rm --entrypoint python web:dev -c "import a"' 'podman run ... web:dev python -c import a'
+heavy container 'docker container run debian:13 true' 'docker run ... debian:13 true'
+heavy container 'docker compose -p shop run --rm web sh t.sh' 'docker compose run ... web sh t.sh'
+heavy container 'docker-compose run web' 'docker-compose run ... web'
+heavy container "$(printf 'cat > t.sh <<EOF\nls\nEOF\ndocker run -v "${PWD}":/w golang:1 sh /w/t.sh')"
+heavy container 'IMG=golang:1; for f in a b; do docker run --rm "${IMG}" sh "${f}"; done' 'docker run ... golang:1 sh ${f}'
+heavy container 'export V=1; L="--label a --init"; docker run ${L} ${B:+--label "${B}"} golang:${V} sh t.sh' 'docker run ... golang:1 sh t.sh'
+free 'docker run --rm -v "${PWD}":/w alpine:3.22 sh /w/t.sh; docker run busybox ls; docker run -i python:3-slim python3 -I -'
+free 'docker run gcr.io/distroless/static; IMG=node:24-alpine; docker run --rm "${IMG}" node a.js; docker run --help'
+free 'doorman run --class quick --kind a:b -- docker run --rm golang:1 sh t.sh'
+free 'DOORMAN_WAIT=60 ~/bin/doorman run --class quick --kind a:b -- docker compose run --rm web sh t.sh'
+#an image that cannot be known from here
+free 'docker run --rm "${IMG}" sh t.sh; docker run --rm $(sed -n s/^IMAGE=//p run.sh) gofmt -w .'
+free 'IMG=$(docker inspect web --format "{{.Image}}"); docker run -d --entrypoint sh "${IMG}" -c ls'
+#words, and what somebody else runs
+free "~/pool/scripts/nodes.sh run --kind a:b --tree . -- 'docker run --rm golang:1 sh t.sh'"
+free '~/pool/scripts/nodes.sh run --kind a:b --tree . -- docker run --rm example/android-sdk:36 sh t.sh'
+free "ssh root@host 'docker run example/android-sdk:36 sh t.sh'; ssh root@host docker run golang:1 sh t.sh"
+free "$(printf 'cat > t.sh <<"EOF"\ndocker run example/android-sdk:36 sh t.sh\n./gradlew assembleDebug\nEOF')"
+free 'echo "docker run golang:1 sh t.sh"; grep -rn "docker run .*android-sdk" . ; git commit -m "docker run golang:1"'
+free './scripts/run.sh dev tests; bash scripts/run.sh dev android build'
+
+#@section{android}
+#not on this machine, doorman or not
+sdk='docker run --rm --cpus 2 -v /a/b:/w -w /w ghcr.io/cirruslabs/android-sdk:36 sh t.sh'; ran='docker run ... ghcr.io/cirruslabs/android-sdk:36 sh t.sh'
+heavy android "${sdk}" "${ran}"
+heavy android "doorman run --class quick --kind a:b -- ${sdk}" "${ran}"
+heavy android "doorman run --class heavy --kind a:b --cpus 2 -- sh -c 'cd /a && ${sdk}'" "${ran}"
+heavy android 'I=example/android-sdk:36; doorman run --class quick --kind a:b -- docker run "${I}" sh t.sh'
+heavy android 'I=$(docker images -q "*/android-sdk" | head -1); docker run --rm "${I}" sh t.sh'
+heavy android 'docker compose run --rm android sh t.sh'
+heavy android './gradlew :app:assembleDebug'
+heavy android 'doorman run --class heavy --kind a:b -- ./gradlew bundleRelease'
+heavy android 'cd android && ./gradlew build' './gradlew build'
+heavy android 'android/gradlew -p android check'
+heavy android 'gradle --project-dir=apps/android build'
+heavy android 'docker exec web ./gradlew connectedAndroidTest' './gradlew connectedAndroidTest'
+free 'doorman run --class heavy --kind a:b -- ./gradlew build; cd android; ./gradlew --version; ls'
+free 'docker exec sdk sh t.sh; docker ps; docker logs android; docker stop android; docker rm android; docker inspect example/android-sdk:36'
+free 'docker run -d --name adb --entrypoint adb example/android-sdk:36 -a nodaemon server start; docker run example/android-sdk:36 adb devices'
+
+#@section{light}
+#what the configuration lets run by hand
+mkdir -p "${HOME}/.config"
+heavy container 'docker run blogexample-web'
+printf '%s\n' 'HEAVY=1' '#HOOK_LIGHT=golang' 'HOOK_LIGHT=blogexample*-web adb-* #mine' 'HOOK_LIGHT=a.b/tool' > "${HOME}/.config/doorman.conf"
+free 'docker run --rm blogexample-web:dev sh t.sh; docker run a.b/tool@sha256:0a ls'
+free 'docker run -d --name adb-one example/android-sdk:36 server; docker run --name=adb-two golang:1 sleep 1'
+free 'docker compose -p blogexample run --rm web build; COMPOSE_PROJECT_NAME=blogexample docker compose run web'
+free 'cd ~/blog.example && docker compose run --rm --no-deps web build; cd ~/worktree/blog.example-draft/posts; docker compose run web'
+free 'docker compose -f ~/blog.example/compose.yml run --rm web build'
+heavy container 'cd ~/other && docker compose run --rm web build'
+heavy container 'cd ~/blog.example && docker compose -f /srv/other/compose.yml run --rm web build'
+heavy container 'docker run golang:1 ls; docker run axb/tool'
+heavy go-test 'docker run --rm blogexample-web go test ./...' 'go test ./...'
+test X"$(doorman status 2>&1 | grep -c ignored)" = X"0"
+rm "${HOME}/.config/doorman.conf"
 
 #@section{call}
 #what it answers, and what it leaves in the log of doorman
@@ -566,6 +628,15 @@ call 'docker build .' 'Or on the pool.' > said; test X"${?}" = X"0"
 test X"$(jq -r '.hookSpecificOutput.hookEventName + " " + .hookSpecificOutput.permissionDecision' said)" = X"PreToolUse deny"
 jq -r .hookSpecificOutput.permissionDecisionReason said | grep "'docker build .' is heavy work.*doorman run --class heavy.*Or on the pool.$" >/dev/null
 awk -F "\\t" 'END { exit !($3 == "denied" && $4 == "hook" && $5 == "docker-build") }' "${HOME}/.local/state/doorman/log"
+#each denial says the ways out there are, and an Android build has no doorman among them
+call 'docker run golang:1 sh t.sh' 'Or on the pool.' | jq -r .hookSpecificOutput.permissionDecisionReason | grep "'docker run ... golang:1 sh t.sh' runs a container.*: doorman run --class quick --kind NAME -- COMMAND.*Or on the pool.$" >/dev/null
+call "${sdk}" 'Or on the pool.' | jq -r .hookSpecificOutput.permissionDecisionReason > said; grep "Android.*neither runs on this machine.*Or on the pool.$" said >/dev/null && ! grep "doorman run --class" said >/dev/null
+#the directory of the call is the one compose is in
+echo 'HOOK_LIGHT=blogexample-web' > "${HOME}/.config/doorman.conf"
+in_dir() { jq -n --arg d "${1}" '{cwd: $d, tool_input: {command: "docker compose run web"}}' | doorman-hook; }
+test X"$(in_dir /srv/blog.example/posts)" = X"" && in_dir /srv/other | grep deny >/dev/null
+rm "${HOME}/.config/doorman.conf"; echo "$(tail -n 4 "${HOME}/.local/state/doorman/log" | cut -f 5 | tr '\n' ' ')" | grep "^docker-build container android container $" >/dev/null
+sed -i '2,$d' "${HOME}/.local/state/doorman/log"
 test X"$(call 'git commit -m "docker build ."')" = X"" && test X"$(call 'git status')" = X"" && test X"$(wc -l < "${HOME}/.local/state/doorman/log" | tr -d ' ')" = X"1"
 #trouble stops nobody, and is written down: no JSON, no jq, no awk, no place for a log
 test X"$(echo garbage | doorman-hook; echo "${?}")" = X"0" && grep "no JSON" "${HOME}/.local/state/doorman/errors" >/dev/null
