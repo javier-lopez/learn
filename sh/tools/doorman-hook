@@ -13,10 +13,17 @@
 #Whatever is run by something else is that thing's business: a script, ssh, a
 #remote runner, doorman itself.
 #
+#what a container is given to run may be a script, whose inside nobody reads
+#here, so docker run is judged by its image first: a small one is what its
+#command is, any other goes through doorman, and one with the Android SDK does
+#not run on this machine at all, doorman or not. An image that is a variable
+#set in the same command is followed; one that stays unknown is let through.
+#
 #it is in the way of every command of every session, so when in doubt, or in
 #trouble, it lets it through; trouble goes to the file errors, next to
 #doorman's log. A denial is a line of that log, so doorman stats counts it.
 
+DOORMAN_CONF="${DOORMAN_CONF:-${XDG_CONFIG_HOME:-${HOME}/.config}/doorman.conf}"
 DOORMAN_LOG="${DOORMAN_LOG:-${XDG_STATE_HOME:-${HOME}/.local/state}/doorman/log}"
 
 _usage() {
@@ -31,6 +38,13 @@ _usage() {
         "Heavy: docker build, load, pull and compose's; go build of a program, and test or" \
         "vet over a whole tree; cargo and gradle; pytest, vitest, tsc or pyright with nothing" \
         "named; browsers' suites. The same inside docker run, docker exec or sh -c." \
+        "docker run and compose run of an image that is not a small one (alpine, slim and" \
+        "the like), unless doorman run starts it." \
+        "Android builds, gradle's or a container of an Android image, doorman run or not." \
+        "" \
+        "Lines in ${DOORMAN_CONF}:" \
+        "  HOOK_LIGHT=NAME...  containers that may run by hand too: the name of the image, or" \
+        "                      the --name; of compose, PROJECT-SERVICE. A * is anything" \
         "" \
         "Setup, in ~/.claude/settings.json, under hooks.PreToolUse:" \
         '  {"matcher": "Bash", "hooks": [{"type": "command", "command": "doorman-hook", "timeout": 5}]}'
@@ -42,10 +56,21 @@ _trouble() { #never in the way: what went wrong is written down and that is all
     return 0
 }
 
-_heavy() { #a command on stdin -> "KIND WORDS" of the first heavy thing in it, or nothing
-    awk '
+_light() { #the names of HOOK_LIGHT, in ${light}
+    light=""
+    [ -r "${DOORMAN_CONF}" ] || return 0
+    while IFS= read -r _light__l || [ -n "${_light__l}" ]; do
+        case "${_light__l}" in HOOK_LIGHT=*) _light__l="${_light__l%%#*}"; light="${light} ${_light__l#*=}" ;; esac
+    done < "${DOORMAN_CONF}"
+}
+
+_heavy() { #DIR, a command on stdin -> "KIND WORDS" of the first heavy thing in it, or nothing
+    _light
+    HOOK_LIGHT="${light}" HOOK_DIR="${1}" awk '
 #T is the text, P where it is read, L its length. A command is an array of
-#words with the quotes taken out. FOUND is the first heavy one
+#words with the quotes taken out. FOUND is the first heavy one. VAR is what the
+#command itself set, DIR where it is, PLACE where a compose file it names is,
+#INSIDE that doorman run started it
 function base(w) { sub(/^.*\//, "", w); return w }
 function skip_to(what, i) { i = index(substr(T, P), what); P = i ? P + i - 1 + length(what) : L + 1; return i }
 
@@ -55,15 +80,24 @@ function quoted(   w, c, d) { #after a ", up to its pair
         c = substr(T, P, 1); d = substr(T, P + 1, 1)
         if (c == "\"") { P++; return w }
         if (c == "\\") { w = w (index("$`\"\\", d) ? d : (d == "\n" ? "" : c d)); P += 2; continue }
-        if (c == "$" && d == "(") { inner(); w = w "$()"; continue }
+        if (c == "$" && d == "(") { w = w inner(); continue }
         if (c == "`") { P++; list("`"); w = w "$()"; continue }
         w = w c; P++
     }
     return w
 }
-function inner() { #at a $(
-    if (substr(T, P, 3) == "$((") { P += 3; skip_to("))"); return }
-    P += 2; list(")")
+function inner(   p) { #at a $(. What it gives is not known, only whether it was looking for an android image
+    if (substr(T, P, 3) == "$((") { P += 3; skip_to("))"); return "$()" }
+    p = P; P += 2; list(")")
+    return substr(T, p, P - p) ~ /android/ ? "$(android)" : "$()"
+}
+function braces(   depth, c) { #at a ${, up to the } that is its own
+    for (depth = 0; P <= L; P++) {
+        c = substr(T, P, 1)
+        if (c == "\\") P++
+        else if (c == "{") depth++
+        else if (c == "}" && --depth == 0) { P++; return }
+    }
 }
 function heredocs(   k, line, e) { #the bodies that begin on this line are nobody'\''s commands
     for (k = 1; k <= docs; k++)
@@ -85,8 +119,8 @@ function list(close_,   W, n, w, has, drop, c, d, e, i) { #commands, up to what 
         if (c == "\\") { if (d != "\n") { w = w d; has = 1 } P += 2; continue }
         if (c == "'\''") { P++; i = P; skip_to("'\''"); w = w substr(T, i, P - i - 1); has = 1; continue }
         if (c == "\"") { P++; w = w quoted(); has = 1; continue }
-        if (c == "$" && d == "(") { inner(); w = w "$()"; has = 1; continue }
-        if (c == "$" && d == "{") { i = P; skip_to("}"); w = w substr(T, i, P - i); has = 1; continue }
+        if (c == "$" && d == "(") { w = w inner(); has = 1; continue }
+        if (c == "$" && d == "{") { i = P; braces(); w = w substr(T, i, P - i); has = 1; continue }
         if (c == "`") { P++; list("`"); w = w "$()"; has = 1; continue }
         if (c == "#" && !has) { e = index(substr(T, P), "\n"); P = e ? P + e - 1 : L + 1; continue }
         if (c == "<" && d == "<" && substr(T, P + 2, 1) != "<") {
@@ -126,7 +160,7 @@ function script(s,   t, p, l) { #what a shell is given with -c
     t = T; p = P; l = L; T = s; P = 1; L = length(T); list(""); T = t; P = p; L = l
 }
 function found(kind, W, i, n,   s) {
-    if (FOUND != "") return
+    if (FOUND != "" || (INSIDE && kind != "android")) return
     for (s = W[i]; ++i <= n && length(s) < 60;) s = s " " W[i]
     gsub(/[\n\t]+/, " ", s); FOUND = kind " " substr(s, 1, 80)
 }
@@ -139,11 +173,25 @@ function whole(W, i, n) {
     return 1
 }
 
+function set(w,   e) { #NAME=VALUE
+    e = index(w, "="); if (e && w !~ /^[A-Za-z_0-9]+\+=/) VAR[substr(w, 1, e - 1)] = expand(substr(w, e + 1))
+}
+function expand(w,   out, name, d) { #the variables that are known; the others stay as they are
+    out = ""
+    while (match(w, /\$([A-Za-z_][A-Za-z_0-9]*|\{[A-Za-z_][A-Za-z_0-9]*(:?-[^{}]*)?\})/)) {
+        name = substr(w, RSTART + 1, RLENGTH - 1); gsub(/^\{|\}$/, "", name); d = ""
+        if (name ~ /-/) { d = name; sub(/^[^-]*-/, "", d); sub(/:?-.*$/, "", name) }
+        out = out substr(w, 1, RSTART - 1) (name in VAR ? VAR[name] : d != "" ? d : substr(w, RSTART, RLENGTH))
+        w = substr(w, RSTART + RLENGTH)
+    }
+    return out w
+}
 function command(W, i, n,   c, j, k) {
     #what comes before a command and is not it
     while (i <= n) {
         c = base(W[i])
-        if (W[i] ~ /^[A-Za-z_][A-Za-z_0-9]*\+?=/ || c ~ /^(if|then|else|elif|do|while|until|!|\{|\}|time|nohup|exec|command|builtin|setsid|rtk|proxy)$/) { i++; while (i <= n && c ~ /^(time|exec|command|setsid)$/ && W[i] ~ /^-/) { if (W[i] ~ /^-[vV]$/) return; i++ } continue }
+        if (W[i] ~ /^[A-Za-z_][A-Za-z_0-9]*\+?=/) { set(W[i]); i++; continue }
+        if (c ~ /^(if|then|else|elif|do|while|until|!|\{|\}|time|nohup|exec|command|builtin|setsid|rtk|proxy)$/) { i++; while (i <= n && c ~ /^(time|exec|command|setsid)$/ && W[i] ~ /^-/) { if (W[i] ~ /^-[vV]$/) return; i++ } continue }
         if (c ~ /^(nice|ionice|timeout|taskset|stdbuf|sudo|env|xargs|chrt)$/) {
             i++
             while (i <= n && (W[i] ~ /^-/ || (c == "env" && W[i] ~ /=/))) i += (W[i] ~ /^-(n|c|k|s|u|p|g|I|P|L|d|S)$/ && !(c == "ionice" && W[i] == "-t")) ? 2 : 1
@@ -154,6 +202,12 @@ function command(W, i, n,   c, j, k) {
     }
     if (i > n || FOUND != "") return
     c = base(W[i])
+    if (c ~ /^(export|local|readonly|declare)$/) { for (j = i + 1; j <= n; j++) if (W[j] ~ /^[A-Za-z_]/) set(W[j]); return }
+    if (c == "cd") { j = expand(W[i + 1]); DIR = j ~ /^[\/~$]/ ? j : DIR "/" j; return }
+    if (c == "doorman" && W[i + 1] == "run") {
+        for (j = i + 2; j <= n && W[j] != "--"; j++);
+        INSIDE++; command(W, j + 1, n); INSIDE--; return
+    }
     if (c ~ /^(sh|bash|dash|zsh|ash)$/) {
         for (j = i + 1; j <= n && W[j] ~ /^[-+]/; j++) if (W[j] ~ /^-[a-z]*c$/) { script(W[j + 1]); return }
         return
@@ -170,7 +224,11 @@ function command(W, i, n,   c, j, k) {
     }
     if (c ~ /^gradlew?$/) {
         for (j = i + 1; j <= n; j++) if (W[j] ~ /^(--version|-v|--stop|--status|--help|-h|help|tasks|projects|properties|dependencies|:?[a-zA-Z:]*:(tasks|dependencies))$/) return
-        found("gradle", W, i, n); return
+        k = DIR "/" W[i]
+        for (j = i + 1; j <= n; j++) if (W[j] ~ /^(-p|--project-dir)$/) k = k "/" W[++j]
+            else if (W[j] ~ /^--project-dir=/) k = k W[j]
+            else if (W[j] ~ /^[^-].*(Debug|Release|Android)/) k = "android"
+        found(tolower(k) ~ /android/ ? "android" : "gradle", W, i, n); return
     }
     if (c ~ /^python[0-9.]*$/) {
         for (j = i + 1; j < n && W[j] ~ /^-[A-Za-z]+$/ && W[j] !~ /^-[A-Za-z]*[mc]$/; j++);
@@ -227,28 +285,57 @@ function docker(W, i, n,   j, v) {
     }
     if (v == "build" || v == "bake") { for (; j <= n; j++) if (W[j] ~ /^(--help|--check)$/) return; found("docker-build", W, i, n) }
     else if (v == "load") found("docker-load", W, i, n)
-    else if (v == "pull") { if (W[n] !~ /alpine|busybox|hello-world|distroless|slim|(^|\/)bash(:|$)|--help/) found("docker-pull", W, i, n) }
-    else if (v == "run") contained(W, i, j + 1, n, 1)
-    else if (v == "exec") contained(W, i, j + 1, n, 0)
+    else if (v == "pull") { if (W[n] != "--help" && !small(expand(W[n]))) found("docker-pull", W, i, n) }
+    else if (v == "run") contained(W, i, j + 1, n, 1, "")
+    else if (v == "exec") contained(W, i, j + 1, n, 0, "")
 }
-function compose(W, i, j, n,   v, k) {
-    for (; j <= n && W[j] ~ /^-/; j++) if (W[j] ~ /^(-f|--file|-p|--project-name|--env-file|--profile|--project-directory|--ansi|--parallel)$/) j++
+function small(image) { return image ~ /alpine|busybox|hello-world|distroless|slim|shellcheck|(^|\/)bash(:|$)/ }
+function allowed(name,   k, m, L_, e) { #is it one of HOOK_LIGHT
+    sub(/@.*$/, "", name); m = split(ENVIRON["HOOK_LIGHT"], L_, " ")
+    for (k = 1; k <= m; k++) {
+        e = L_[k]; gsub(/[^A-Za-z0-9*_\/-]/, "[&]", e); gsub(/\*/, ".*", e)
+        if (name ~ ("^(.*/)?" e "(:[^/]*)?$")) return 1
+    }
+    return 0
+}
+function composed(service, project,   k, m, D) { #what compose calls it: by -p, or by the directory it is in or under
+    if (project == "" && "COMPOSE_PROJECT_NAME" in VAR) project = VAR["COMPOSE_PROJECT_NAME"]
+    if (project != "") return allowed(expand(project) "-" service)
+    m = split(tolower(PLACE != "" ? PLACE : DIR), D, "/")
+    for (k = 1; k <= m; k++) { gsub(/[^a-z0-9_-]/, "", D[k]); if (D[k] != "" && allowed(D[k] "-" service)) return 1 }
+    return 0
+}
+function compose(W, i, j, n,   v, k, project) {
+    PLACE = ""
+    for (; j <= n && W[j] ~ /^-/; j++) if (W[j] ~ /^(-p|--project-name)$/) project = W[++j]
+        else if (W[j] ~ /^--project-name=/) project = substr(W[j], 16)
+        else if (W[j] ~ /^(-f|--file|--project-directory)$/) { k = expand(W[++j]); PLACE = k ~ /^[\/~$]/ ? k : DIR "/" k }
+        else if (W[j] ~ /^(--env-file|--profile|--ansi|--parallel)$/) j++
     v = W[j]
     if (v == "build") found("docker-build", W, i, n)
     else if (v == "pull") found("docker-pull", W, i, n)
     else if (v ~ /^(up|create|run)$/) {
         for (k = j + 1; k <= n && W[k] ~ /^-/; k++) if (W[k] == "--build") { found("docker-build", W, i, n); return }
         if (v == "up") for (; k <= n; k++) if (W[k] == "--build") { found("docker-build", W, i, n); return }
-        if (v == "run") contained(W, i, j + 1, n, 0)
+        if (v == "run") contained(W, i, j + 1, n, 2, project)
     }
-    else if (v == "exec") contained(W, i, j + 1, n, 0)
+    else if (v == "exec") contained(W, i, j + 1, n, 0, "")
 }
 #what runs in a container is judged as if it ran here. J is where the options
-#of run or exec begin; after them comes the image or the container
-function contained(W, i, j, n, isrun,   entry, f, I, m, k) {
-    entry = ""
-    for (; j <= n && W[j] ~ /^-/; j++) {
+#of run or exec begin; after them comes the image, the service or the container.
+#ISRUN is 1 for docker run, 2 for that of compose and 0 for an exec
+function contained(W, i, j, n, isrun, project,   entry, f, I, m, k, name, image, named, doubt, X) {
+    entry = ""; name = ""; doubt = 0
+    for (; j <= n; j++) {
         f = W[j]
+        if (f ~ /^\$/) { #a variable with options in it, or with none
+            if (f ~ /^\$\{[A-Za-z_0-9]+:?\+/) continue
+            f = expand(f); gsub(/^ +| +$/, "", f); if (f ~ /^-[^ ]+ .*[^ ]/ || f == "") continue
+            if (f ~ /^\$/ && W[j + 1] ~ /^-/) { doubt = 1; continue } #or the image, and what follows is of its command
+        }
+        if (f !~ /^-/) break
+        if (f ~ /^--name=/) { name = substr(f, 8); continue }
+        if (f == "--name") { name = W[++j]; continue }
         if (f ~ /^--entrypoint=/) { entry = substr(f, 14); continue }
         if (f == "--entrypoint") { entry = W[++j]; continue }
         if (f ~ /=/ && f ~ /^--/) continue
@@ -258,20 +345,26 @@ function contained(W, i, j, n, isrun,   entry, f, I, m, k) {
         j++
     }
     if (j > n) return
-    m = 0
+    image = expand(W[j]); m = 0
     if (entry != "") I[++m] = entry
     for (k = j + 1; k <= n; k++) I[++m] = W[k]
-    if (isrun && W[j] ~ /playwright|chrom|puppeteer/ && base(I[1]) ~ /^(node|npx|npm|bash|sh|chrome|chromium|google-chrome)$/ && !(I[1] ~ /sh$/ && I[3] ~ /^[ ]*(ls|cat|command|which|echo|npm (ci|install)) ?[^;&|]*$/) && I[2] != "--version") { found("browser", W, i, n); return }
+    X[1] = base(W[i]) (isrun == 2 && base(W[i]) !~ /-/ ? " compose" : "") " run ... " image; for (k = 1; k <= m; k++) X[k + 1] = I[k]
+    named = allowed(expand(name)) || (isrun == 2 ? composed(image, project) : allowed(image))
+    if (isrun && !named && image ~ /android/ && base(I[1]) != "adb") { found("android", X, 1, m + 1); return }
+    if (isrun == 1 && image ~ /playwright|chrom|puppeteer/ && base(I[1]) ~ /^(node|npx|npm|bash|sh|chrome|chromium|google-chrome)$/ && !(I[1] ~ /sh$/ && I[3] ~ /^[ ]*(ls|cat|command|which|echo|npm (ci|install)) ?[^;&|]*$/) && I[2] != "--version") { found("browser", W, i, n); return }
     command(I, 1, m)
+    if (isrun && !named && !doubt && image !~ /\$|android/ && !small(image)) found("container", X, 1, m + 1)
 }
 { text = text (NR > 1 ? "\n" : "") $0 }
-END { T = text; P = 1; L = length(T); docs = 0; FOUND = ""; list(""); if (FOUND != "") print FOUND }'
+END { T = text; P = 1; L = length(T); docs = 0; FOUND = ""; INSIDE = 0; DIR = ENVIRON["HOOK_DIR"]; list(""); if (FOUND != "") print FOUND }'
 }
 
+_nl="
+"
 say=""
 case "${1:-}" in
     -h|--help) _usage; exit 0 ;;
-    --check)   _found="$(printf "%s" "${2:-}" | _heavy)" || exit 2
+    --check)   _found="$(printf "%s" "${2:-}" | _heavy "${PWD}")" || exit 2
                [ -z "${_found}" ] && exit 0
                printf "%s\\n" "${_found}"; exit 1 ;;
     --say)     say="${2:-}" ;;
@@ -281,20 +374,27 @@ esac
 
 command -v jq >/dev/null || { _trouble "no jq, nothing is looked at"; exit 0; }
 _call="$(cat)"
-_command="$(printf "%s" "${_call}" | jq -r '.tool_input.command // empty' 2>/dev/null)" || {
+_command="$(printf "%s" "${_call}" | jq -r '(.cwd // "" | gsub("\n"; " ")) + "\n" + (.tool_input.command // "")' 2>/dev/null)" || {
     _trouble "a call that is no JSON"; exit 0; }
+_dir="${_command%%"${_nl}"*}"; _command="${_command#*"${_nl}"}"
 #almost every command has none of these words, and is not read any further
 case "${_command}" in
     *docker*|*podman*|*"go "*|*cargo*|*gradle*|*pytest*|*py.test*|*npx*|*npm*|*yarn*|*bun*|*playwright*|\
     *hyperframes*|*vitest*|*jest*|*vite*|*tsc*|*tsgo*|*pyright*|*mypy*) ;;
     *) exit 0 ;;
 esac
-_found="$(printf "%s" "${_command}" | _heavy 2>/dev/null)" || { _trouble "a command that could not be read (${#_command} characters)"; exit 0; }
+_found="$(printf "%s" "${_command}" | _heavy "${_dir}" 2>/dev/null)" || { _trouble "a command that could not be read (${#_command} characters)"; exit 0; }
 [ -n "${_found}" ] || exit 0
 
 _kind="${_found%% *}"
 command -v doorman >/dev/null && doorman denied hook "${_kind}" </dev/null >/dev/null 2>&1
-jq -n --arg why "doorman: '${_found#* }' is heavy work typed by hand, which nobody counts (${_kind}). Use the project's own script, its remote form if it has one; name one test or package if that is enough; or: doorman run --class heavy --kind NAME --cpus N -- COMMAND, which lets it in when there is room and exits 90 when there is not.${say:+ ${say}}" \
+_words="${_found#* }"
+case "${_kind}" in
+    android)   _why="'${_words}' is an Android build or a container of an Android image, and neither runs on this machine, not even behind doorman run (${_kind}). Use the remote form of the project's own script." ;;
+    container) _why="'${_words}' runs a container by hand, which nobody counts (${_kind}). Run it elsewhere, or: doorman run --class quick --kind NAME -- COMMAND, which lets it in when there is room and exits 90 when there is not." ;;
+    *)         _why="'${_words}' is heavy work typed by hand, which nobody counts (${_kind}). Use the project's own script, its remote form if it has one; name one test or package if that is enough; or: doorman run --class heavy --kind NAME --cpus N -- COMMAND, which lets it in when there is room and exits 90 when there is not." ;;
+esac
+jq -n --arg why "doorman: ${_why}${say:+ ${say}}" \
     '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $why}}' || \
     _trouble "the denial of a ${_kind} could not be written"
 exit 0
