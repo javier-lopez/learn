@@ -10,7 +10,7 @@ jobs:
   suite:
     name: 'test suites'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -21,7 +21,6 @@ jobs:
           sudo apt-get install -y wget curl apt-file xclip xdotool gnupg \
               suckless-tools gnupg-agent html2text htop xvfb \
               imagemagick pinentry-gtk2
-          sudo apt-file update
 
       - name: Start a gpg-agent by hand
         run: |
@@ -30,4 +29,5 @@ jobs:
           rm -f gpg-agent.env
 
       - name: Run the suites
+        timeout-minutes: 5
         run: (cd python/tests/ && sh tools.sh) && (cd sh/tests/ && sh meta.sh && sh lib.sh && xvfb-run sh tools.sh)

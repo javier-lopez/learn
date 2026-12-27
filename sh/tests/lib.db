@@ -267,9 +267,14 @@ test X"$(_human2seconds 2 days 1h 7m 12)"     = X"176832"
 @end
 
 @begin{_internet}
-ping -c 1 google.com; pv="${?}"; true
-_internet; iv="${?}"; true
-(test X"${pv}" = X"${iv}" || test X"$((${pv} - 1))" = X"${iv}")
+#wget is a fake: what the network of the machine lets through is not what is tested. One brings a page, the other
+#leaves the empty file a wget with no answer leaves
+mkdir up down
+printf '%s\n' '#!/bin/sh' 'while [ "${#}" -gt 0 ]; do case "${1}" in -O) echo page > "${2}"; exit 0 ;; esac; shift; done; exit 2' > up/wget
+printf '%s\n' '#!/bin/sh' 'while [ "${#}" -gt 0 ]; do case "${1}" in -O) : > "${2}"; exit 4 ;; esac; shift; done; exit 2' > down/wget
+chmod +x up/wget down/wget
+(PATH="${PWD}/up:${PATH}"; _internet);   test X"${?}" = X"0"
+(PATH="${PWD}/down:${PATH}"; _internet); test X"${?}" = X"1"
 @end
 
 @begin{_alphanum}
