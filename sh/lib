@@ -720,15 +720,25 @@ _human2seconds() { #translate human date format to seconds
 #=================================================================
 
 _internet() {
-    #check for internet connection, return 0 on success, 1 otherwise
-    wget --tries=3 --timeout=5 http://www.google.com -O /tmp/index.google > /dev/null 2>&1
-    if [ -s /tmp/index.google ]; then
-        rm -rf /tmp/index.google
-        return 0
-    else
-        rm -rf /tmp/index.google
-        return 1
-    fi
+    #check for internet connection, return 0 on success, 1 otherwise. It asks
+    #two pages made for this question, the second only when the first does not
+    #answer, one try of 3 seconds each. What they bring is known, nothing the
+    #first and "success" the second, so a captive portal that answers with a
+    #page of its own is no internet
+    for _internet__url in "http://cp.cloudflare.com/generate_204" "http://detectportal.firefox.com/success.txt"; do
+        if command -v "wget" >/dev/null 2>&1; then
+            _internet__page="$(wget -q -t 1 -T 3 -O- "${_internet__url}" 2>/dev/null)" || continue
+        elif command -v "curl" >/dev/null 2>&1; then
+            _internet__page="$(curl -fsL --max-time 3 "${_internet__url}" 2>/dev/null)" || continue
+        else
+            printf "%s\\n" "ERROR: Install either 'wget' or 'curl' to check the internet connection" >&2
+            return 1
+        fi
+        case "${_internet__url##*/} ${_internet__page}" in
+            "generate_204 "|"success.txt success") return 0 ;;
+        esac
+    done
+    return 1
 }
 #==================================================== Example ====
 #if ! _internet; then

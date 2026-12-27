@@ -267,14 +267,22 @@ test X"$(_human2seconds 2 days 1h 7m 12)"     = X"176832"
 @end
 
 @begin{_internet}
-#wget is a fake: what the network of the machine lets through is not what is tested. One brings a page, the other
-#leaves the empty file a wget with no answer leaves
-mkdir up down
-printf '%s\n' '#!/bin/sh' 'while [ "${#}" -gt 0 ]; do case "${1}" in -O) echo page > "${2}"; exit 0 ;; esac; shift; done; exit 2' > up/wget
-printf '%s\n' '#!/bin/sh' 'while [ "${#}" -gt 0 ]; do case "${1}" in -O) : > "${2}"; exit 4 ;; esac; shift; done; exit 2' > down/wget
-chmod +x up/wget down/wget
-(PATH="${PWD}/up:${PATH}"; _internet);   test X"${?}" = X"0"
-(PATH="${PWD}/down:${PATH}"; _internet); test X"${?}" = X"1"
+#wget is a fake: what the network of the machine lets through is not what is tested. NET says who answers it, and it
+#keeps what it was asked
+mkdir net
+printf '%s\n' '#!/bin/sh' 'for url; do :; done; echo "${url}" >> "${0%/*}/asked"' 'case "${NET} ${url}" in "first "*204|"portal "*) [ X"${NET}" = X"first" ] || echo "<html>sign in</html>" ;; "second "*success.txt) echo success ;; *) exit 4 ;; esac' > net/wget; chmod +x net/wget
+(NET="first"  PATH="${PWD}/net:${PATH}"; export NET; _internet); test X"${?}" = X"0"
+test X"$(cat net/asked)" = X"http://cp.cloudflare.com/generate_204"
+(NET="second" PATH="${PWD}/net:${PATH}"; export NET; _internet); test X"${?}" = X"0"
+test X"$(tail -1 net/asked)" = X"http://detectportal.firefox.com/success.txt"
+(NET="none"   PATH="${PWD}/net:${PATH}"; export NET; _internet); test X"${?}" = X"1"
+#a captive portal answers everything with a page of its own
+(NET="portal" PATH="${PWD}/net:${PATH}"; export NET; _internet); test X"${?}" = X"1"
+#with no wget it is curl, and with neither it says so
+mkdir curl none && mv net/wget curl/curl && ln -s /bin/sh curl/sh
+(NET="second" PATH="${PWD}/curl"; export NET; _internet); test X"${?}" = X"0"
+(PATH="${PWD}/none"; _internet) 2>said; test X"${?}" = X"1"
+grep -q "^ERROR: Install either 'wget' or 'curl'" said
 @end
 
 @begin{_alphanum}
