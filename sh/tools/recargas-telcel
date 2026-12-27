@@ -1,0 +1,949 @@
+#!/bin/sh
+#description: top up the prepaid Telcel lines through the bank app of a phone, over adb
+
+#A prepaid line dies when nobody tops it up. This walks the app of BBVA Mexico
+#on an Android phone that is always connected, by its labels, and buys the same
+#50 peso package for each line every 90 days. Nothing but sh, awk, adb and curl
+#runs, so it works on the day everything else fails.
+#
+#money leaves at one place, _pay_press, and these hold around it:
+#   - what the last screen says is checked right before, and all of it
+#   - "attempt" is on the disk before the button is pressed. Only a receipt with
+#     its folio turns it into "paid". Whatever else happens, a power cut
+#     included, leaves an attempt with no end, and a line that has one is never
+#     paid again unless somebody says so with --force
+#   - each button that pays is pressed once
+#   - a line with no payment on record is not due: losing the history does not
+#     buy everything again
+#the password is typed by the autofill of the phone. While its field may be
+#filled the screen is not read: a filter on the phone lets out the buttons and
+#nothing else.
+#
+#the messages are in Spanish because their reader is.
+#
+#what is kept, in ~/.local/state/recargas-telcel:
+#   history  EPOCH NAME EVENT DETAIL, tabs in between, only ever added to
+#   log      what each run did
+#   lock     held while one runs
+
+_rt_conf="${XDG_CONFIG_HOME:-${HOME:?}/.config}/recargas-telcel/config"
+_rt_state="${XDG_STATE_HOME:-${HOME}/.local/state}/recargas-telcel"
+_rt_history="${_rt_state}/history"
+_rt_wait="${RECARGAS_TELCEL_WAIT:-900}" #seconds to wait for a phone in use
+_rt_idle="120"   #seconds without a touch that make a phone idle, lit or not
+_rt_days="90"
+_rt_budget="900" #seconds a run may take once it has the phone
+_rt_app="com.bancomer.mbanking"
+_rt_dump="/data/local/tmp/recargas-telcel.xml"
+_rt_tab="$(printf "\\t")"
+_rt_nl="
+"
+_rt_manual="BBVA > Ver más > Recargas y más > Recargas y paquetes > Contactos guardados >
+el número > Ver todos > 50 pesos (500 MB por 7 días) > Continuar > la cuenta >
+Confirmar > Aceptar.
+Si el botón Entrar sale apagado, borra la contraseña y vuelve a elegirla."
+
+#cron's PATH may have nothing in it
+PATH="${PATH:-/usr/bin:/bin}:/usr/local/bin:/usr/bin:/bin"; export PATH
+umask 077
+
+_usage() {
+    printf "%s\\n" "Uso: recargas-telcel [--dry-run [LINEA]]" \
+        "     recargas-telcel --force LINEA | --mark-paid LINEA" \
+        "     recargas-telcel --status | --cron | --no-cron" \
+        "Paga por BBVA, en el teléfono y por adb, la recarga de 50 pesos de cada línea" \
+        "Telcel que ya cumplió ${_rt_days} días desde su último pago." \
+        "" \
+        "Sin opciones paga las que tocan; si no toca ninguna, no abre nada." \
+        "" \
+        "  -n, --dry-run [LINEA]  recorre todo y para antes de «Confirmar», sin pagar;" \
+        "                         con todas las líneas o solo con esa" \
+        "      --force LINEA      paga esa línea aunque no toque, después de preguntar" \
+        "      --mark-paid LINEA  anota como pagada una línea que quedó en duda, si en" \
+        "                         BBVA aparece el cobro. No abre el teléfono" \
+        "  -s, --status           último pago y próxima fecha de cada línea" \
+        "      --auto             lo que corre cron: callado si no toca nada" \
+        "      --cron             correr solo, cada día a las 5:00" \
+        "      --no-cron          quitar esa línea del crontab, sin tocar el historial" \
+        "  -h, --help             este mensaje" \
+        "" \
+        "Al terminar manda un correo con lo que pasó." \
+        "" \
+        "Configuración, ${_rt_conf}, una por renglón:" \
+        "  ADB=docker exec CONTENEDOR adb   el adb que ve el teléfono" \
+        "  MODEL=MODELO                     ro.product.model del teléfono" \
+        "  ACCOUNT=1234                     final de la única cuenta que puede pagar" \
+        "  LINE=NOMBRE 5500000000           una por línea, guardada en los contactos" \
+        "                                   de recargas de BBVA" \
+        "  MAIL_TO=correo                   a quién se avisa" \
+        "  SMTP=ARCHIVO                     host, port, security, user, password y from" \
+        "Historial: ${_rt_state}" \
+        "Entorno: RECARGAS_TELCEL_WAIT  segundos que espera a un teléfono en uso (900)"
+}
+
+_err() { printf "%s\\n" "recargas-telcel: ${*}" >&2; }
+
+_die() { _err "${@}"; exit 1; }
+
+_say() { #to whoever is looking, and to the log
+    [ -n "${_auto}" ] || printf "%s\\n" "${*}"
+    printf "%s\\n" "$(date "+%Y-%m-%d %H:%M:%S %Z") ${*}" >> "${_rt_state}/log"
+}
+
+_stop() { #why the run ends here; for: _stop ... || return 1
+    _reason="${*}"
+    return 1
+}
+
+_took() { #SECONDS
+    [ "${1}" -lt "60" ] && printf "%s" "${1} s" || printf "%s" "$((${1} / 60)) min $((${1} % 60)) s"
+}
+
+_when() { #EPOCH
+    date -d "@${1}" "+%d/%m/%Y %H:%M %Z"
+}
+
+#=============================== configuration =================================
+
+_conf() { #KEY [FILE]: its values, one per line. The file is read, never run
+    sed -n -e "s/^[ ${_rt_tab}]*${1}[ ${_rt_tab}]*=[ ${_rt_tab}]*//p" "${2:-${_rt_conf}}" | \
+        sed -e "s/[ ${_rt_tab}]*\$//"
+}
+
+_load() {
+    [ -r "${_rt_conf}" ] || _die "falta la configuración, ${_rt_conf} (ver --help)"
+    _adb="$(_conf ADB)"; _model="$(_conf MODEL)"; _account="$(_conf ACCOUNT)"
+    _mail_to="$(_conf MAIL_TO)"; _smtp="$(_conf SMTP)"; _lines="$(_conf LINE)"
+    for _load__k in "ADB:${_adb}" "MODEL:${_model}" "ACCOUNT:${_account}" "LINE:${_lines}"; do
+        [ -n "${_load__k#*:}" ] || _die "falta ${_load__k%%:*} en ${_rt_conf} (ver --help)"
+    done
+    _load__bad="$(printf "%s\\n" "${_lines}" | awk '
+        NF != 2 || $1 !~ /^[A-Za-z0-9_-]+$/ || $2 !~ /^[0-9]+$/ || length($2) != 10 || seen[tolower($1)]++ { print; exit }')"
+    [ -z "${_load__bad}" ] || _die "LINE mal escrita en ${_rt_conf}: cada una es NOMBRE y diez dígitos, sin repetir nombre"
+    _names="$(printf "%s\\n" "${_lines}" | awk '{ print $1 }')"
+    mkdir -p "${_rt_state}" || _die "no se puede escribir en ${_rt_state}"
+}
+
+_name() { #NAME in any case -> _name__n as the configuration has it
+    _name__n="$(printf "%s\\n" "${_names}" | awk -v n="${1}" 'tolower($1) == tolower(n)')"
+    [ -n "${_name__n}" ] || _die "no hay una línea '${1}'. Están: $(printf "%s" "${_names}" | tr '\n' ' ')"
+}
+
+_number() { printf "%s\\n" "${_lines}" | awk -v n="${1}" '$1 == n { print $2 }'; }
+
+#=================================== history ===================================
+
+_note() { #NAME EVENT [DETAIL] [EPOCH]: on the disk, or 1
+    printf "%s\\t%s\\t%s\\t%s\\n" "${4:-$(date +%s)}" "${1}" "${2}" "${3}" >> "${_rt_history}" && \
+        sync "${_rt_history}"
+}
+
+_last() { #NAME -> _paid: epoch of its last payment, _folio, _open: epoch of an
+          #attempt nobody knows the end of, _marked: whether that was reported
+    _last__v="$([ ! -f "${_rt_history}" ] || awk -F "\\t" -v n="${1}" '
+        $2 != n { next }
+        $3 == "paid"    { paid = $1; folio = $4; open = ""; marked = "" }
+        $3 == "attempt" { open = $1; marked = "" }
+        $3 == "unclear" { if (open == "") open = $1; marked = 1 }
+        END { print paid "|" folio "|" open "|" marked }' "${_rt_history}")" || return 1
+    _paid="${_last__v%%|*}"; _last__v="${_last__v#*|}"
+    _folio="${_last__v%%|*}"; _last__v="${_last__v#*|}"
+    _open="${_last__v%%|*}"; _marked="${_last__v#*|}"
+}
+
+_day() { #EPOCH: the number of its local day, so a payment made in the evening
+         #is due on the morning of its day and not a day late
+    _day__s="$(date -u -d "$(date -d "@${1}" +%F)" +%s)" || return 1
+    printf "%s" "$((${_day__s} / 86400))"
+}
+
+_next() { #EPOCH of a payment: the date the next one is due
+    date -u -d "@$((($(_day "${1}") + ${_rt_days}) * 86400))" "+%d/%m/%Y"
+}
+
+_is_due() { #NAME: whether to pay it without asking anybody
+    _last "${1}" || return 1
+    [ -n "${_paid}" ] && [ -z "${_open}" ] || return 1
+    _is_due__t="$(_day "$(date +%s)")" && _is_due__p="$(_day "${_paid}")" || return 1
+    [ "$((${_is_due__t} - ${_is_due__p}))" -ge "${_rt_days}" ]
+}
+
+_login_blocked() { #a password refused day after day locks the bank's account:
+                   #one plain refusal, or two sign-ins that went nowhere, and
+                   #cron stops trying until a run by hand gets in
+    [ -f "${_rt_history}" ] || return 1
+    awk -F "\\t" '
+        $3 == "login-ok"  { bad = 0 }
+        $3 == "login-bad" { bad += ($4 == "refused" ? 2 : 1) }
+        END { exit !(bad >= 2) }' "${_rt_history}"
+}
+
+#=================================== phone =====================================
+
+_sh() { #COMMAND: run on the phone. Always ends
+    timeout -k 5 "${_sh__t:-30}" ${_adb} -s "${_serial}" shell "${1}" </dev/null 2>/dev/null
+}
+
+_connect() { #-> _serial
+    for _serial in $(timeout -k 5 20 ${_adb} devices </dev/null 2>/dev/null | awk '$2 == "device" { print $1 }'); do
+        [ X"$(_sh 'getprop ro.product.model' | tr -d '\r')" = X"${_model}" ] && return 0
+    done
+    _serial=""
+    return 1
+}
+
+_busy() { #-> _why, and 0 while the phone cannot be taken. What cannot be read
+          #counts as in use
+    _connect || { _why="el teléfono no está conectado por adb"; return 0; }
+    _why="$(_sh 'dumpsys power | grep -E "mWakefulness=|mLastWakeTime=|mLastUserActivityTime"; dumpsys window | grep -E "mCurrentFocus=|isKeyguardShowing="; dumpsys telephony.registry | grep mCallState=; echo end' | \
+        tr -d '\r' | awk -v idle="${_rt_idle}" '
+        function num(s) { match(s, /[0-9]+/); return substr(s, RSTART, RLENGTH) + 0 }
+        /mWakefulness=/      { wake = $0; sub(/.*=/, "", wake) }
+        /mLastWakeTime=/     { now = num($0); s = $0; sub(/.*\(/, "", s); now += num(s) }
+        /mLastUserActivityTime\(excludingAttention\)=/ { s = $0; sub(/.*=/, "", s); last = num(s) }
+        /mLastUserActivityTime=/ { s = $0; sub(/.*=/, "", s); if (last == "") last = num(s) }
+        /mCurrentFocus=/     { focus = $0 }
+        /isKeyguardShowing=/ { guard = /true/ }
+        /mCallState=[12]/    { call = 1 }
+        /^end/               { whole = 1 }
+        END {
+            if (!whole || wake == "")               { print "no se pudo leer el estado del teléfono"; exit }
+            if (call)                               { print "el teléfono está en una llamada"; exit }
+            if (wake == "Awake" && !guard && focus !~ /[Ll]auncher/)   { print "hay otra app abierta en el teléfono"; exit }
+            if (now == "" || last == "")            { print "no se pudo leer el estado del teléfono"; exit }
+            if (now - last < idle * 1000)           { print "alguien acaba de usar el teléfono"; exit }
+            print (wake == "Awake" ? "awake" : "asleep")
+        }')"
+    case "${_why}" in
+        asleep) _slept="1"; return 1 ;;
+        awake)  _slept="";  return 1 ;;
+    esac
+    [ -n "${_why}" ] || _why="no se pudo leer el estado del teléfono"
+    return 0
+}
+
+_take() { #wait for the phone for a while, then wake it up
+    _take__until="$(($(date +%s) + ${_rt_wait}))"; _take__said=""
+    while _busy; do
+        [ "$(date +%s)" -lt "${_take__until}" ] || { \
+            _stop "${_why}, y no se desocupó en $(_took "${_rt_wait}")"; return 1; }
+        [ X"${_take__said}" = X"${_why}" ] || _say "Espero: ${_why}"
+        _take__said="${_why}"
+        sleep 30
+    done
+    _driving="1"; _deadline="$(($(date +%s) + ${_rt_budget}))"
+    _sh 'input keyevent KEYCODE_WAKEUP; sleep 1; wm dismiss-keyguard; sleep 1' >/dev/null
+    _guarded || return 0
+    _sh 'input swipe 360 1300 360 400 250; sleep 2' >/dev/null
+    _guarded || return 0
+    _stop "el teléfono está bloqueado y pide PIN, patrón o huella"
+}
+
+_guarded() { _sh 'dumpsys window | grep isKeyguardShowing=' | grep "true" >/dev/null; }
+
+_focus() { #the window in front, without the number that changes
+    _sh 'dumpsys window | grep mCurrentFocus=' | tr -d '\r' | \
+        awk '{ sub(/.*u0 /, ""); sub(/}.*/, ""); f = $0 } END { print f }'
+}
+
+_lit() { #1 when the screen went dark under us. Nothing here turns it off before
+         #the end, so somebody did, and does not want it on
+    _lit__w="$(_sh 'dumpsys power | grep mWakefulness=' | tr -d '\r')"
+    case "${_lit__w}" in *=Awake*) return 0 ;; esac
+    _stop "la pantalla se apagó a mitad: alguien tomó el teléfono, o se desconectó"
+}
+
+_leave() { #the app closed, nothing left behind, the home screen in front
+    [ -n "${_driving}" ] || return 0
+    for _leave__i in 1 2 3; do
+        [ -n "${_serial}" ] || _connect || { sleep 5; continue; }
+        _leave__o="$(_sh "am force-stop ${_rt_app}; rm -f ${_rt_dump}; input keyevent KEYCODE_HOME; sleep 1; pidof ${_rt_app} || echo closed")"
+        case "${_leave__o}" in
+            *closed*) [ -z "${_slept}" ] || _sh 'input keyevent KEYCODE_SLEEP' >/dev/null
+                      _driving=""; return 0 ;;
+        esac
+        _serial=""; sleep 5
+    done
+    return 1
+}
+
+#=================================== screen ====================================
+
+_look() { #-> _ui, the texts on the screen of the app, one a line:
+          #CLASS ENABLED X1 Y1 X2 Y2 ID PACKAGE TEXT
+          #what is in a text field never gets this far
+    _ui=""; _front=""
+    [ "$(date +%s)" -lt "${_deadline}" ] || { _stop "se acabó el tiempo de la corrida"; return 2; }
+    _look__v="$(timeout -k 5 40 ${_adb} -s "${_serial}" exec-out uiautomator dump /dev/tty </dev/null 2>/dev/null | awk '
+        function attr(k,   i, s) {
+            i = index($0, " " k "=\""); if (!i) return ""
+            s = substr($0, i + length(k) + 3); return substr(s, 1, index(s, "\"") - 1)
+        }
+        BEGIN { RS = "<node" }
+        NR == 1 { next }
+        {
+            gsub(/\n/, " ")
+            c = attr("class"); sub(/.*\./, "", c)
+            t = attr("text"); if (t == "") t = attr("content-desc")
+            if (c == "EditText" || attr("password") == "true") t = ""
+            gsub(/&#[0-9]+;|\t/, " ", t); gsub(/&quot;/, "\"", t); gsub(/&lt;/, "<", t)
+            gsub(/&gt;/, ">", t); gsub(/&amp;/, "\\&", t); sub(/^ +/, "", t); sub(/ +$/, "", t)
+            b = attr("bounds"); gsub(/[^0-9]+/, " ", b); split(b, p, " ")
+            d = attr("resource-id"); sub(/.*\//, "", d); if (d == "") d = "-"
+            if (t != "" || d == "btn-close") print c "\t" attr("enabled") "\t" p[1] "\t" p[2] "\t" p[3] "\t" p[4] "\t" d "\t" attr("package") "\t" t
+            else if (!any++) print "-\t-\t0\t0\t0\t0\t-\t" attr("package") "\t"
+        }')"
+    [ -n "${_look__v}" ] || return 1
+    _front="$(printf "%s\\n" "${_look__v}" | awk -F "\\t" 'NR == 1 { print $8 }')"
+    _ui="$(printf "%s\\n" "${_look__v}" | awk -F "\\t" -v p="${1:-${_rt_app}}" '$8 == p && $9 $7 != "-"')"
+    #a while with something else in front is somebody using the phone. With a
+    #payment on its way there is a receipt to wait for, and more patience
+    if [ X"${_front}" = X"${1:-${_rt_app}}" ]; then
+        _away="0"
+    else
+        _away="$((${_away} + 1))"
+        [ -n "${_paying}" ] && _look__m="10" || _look__m="4"
+        [ "${_away}" -lt "${_look__m}" ] || { _lost; return 2; }
+    fi
+    [ -n "${_ui}" ]
+}
+
+_find() { #REGEX [CLASS] -> _at: ENABLED X1 Y1 X2 Y2 of the first one
+    _at="$(printf "%s\\n" "${_ui}" | RX="${1}" awk -F "\\t" -v c="${2}" '
+        (c == "" || $1 == c) && $9 ~ ENVIRON["RX"] { print $2, $3, $4, $5, $6; exit }')"
+    [ -n "${_at}" ]
+}
+
+_press() { #ENABLED X1 Y1 X2 Y2
+    _sh "input tap $(((${2} + ${4}) / 2)) $(((${3} + ${5}) / 2))" >/dev/null
+}
+
+_refused="incorrect|bloquead|intentos|[Hh]uella|NIP"
+_decline="^(En otro momento|Ahora no|No, gracias|Más tarde|Omitir)\$"
+
+_wait() { #REGEX [CLASS] [LOOKS]: until it is on the screen
+    _wait__i="0"
+    while [ "${_wait__i}" -lt "${3:-12}" ]; do
+        _look; [ "${?}" -eq "2" ] && return 1
+        _find "${1}" "${2}" && return 0
+        _wait__i="$((${_wait__i} + 1))"; sleep 1
+    done
+    _lost "${1}"
+}
+
+_lost() { #REGEX that did not show up
+    _lost__e="$(_complaint)"
+    case "${_front}" in
+        ""|"${_rt_app}") _stop "no apareció «$(printf "%s" "${1}" | tr -d '^$\\?*')» en BBVA${_lost__e:+. BBVA dice: ${_lost__e}}" ;;
+        *) _stop "BBVA dejó de estar al frente: alguien tomó el teléfono, u otra app lo tapó" ;;
+    esac
+}
+
+_complaint() { #what the app says went wrong, with every digit masked
+    printf "%s\\n" "${_ui}" | awk -F "\\t" '
+        $9 ~ /[Ee]rror|no se pudo|[Nn]o pudimos|[Rr]echaz|[Ii]nsuficiente|[Ee]xpir|[Ii]ncorrect|[Bb]loquead|[Ii]nt[eé]ntalo|no disponible/ {
+            gsub(/[0-9]/, "#", $9); print substr($9, 1, 160); exit }'
+}
+
+_tap() { #REGEX CLASS [SECONDS] [CONTEXT]: press it once, scrolling to it first.
+         #CONTEXT is a text that has to be there with it, for a label that means
+         #something else on another screen
+    _tap__i="0"; _tap__no="0"
+    while [ "${_tap__i}" -lt "16" ]; do
+        _tap__i="$((${_tap__i} + 1))"
+        _look; [ "${?}" -eq "2" ] && return 1
+        if [ -n "${4}" ] && ! _find "${4}"; then sleep 1; continue; fi
+        if ! _find "${1}" "${2}"; then
+            #an offer over the screen, always declined
+            if [ -z "${4}" ] && [ "${_tap__no}" -lt "3" ] && _find "${_decline}" Button; then
+                _press ${_at}; _tap__no="$((${_tap__no} + 1))"
+            fi
+            sleep 1; continue
+        fi
+        set -- "${1}" "${2}" "${3}" "${4}" ${_at}
+        #what is off the screen is listed with its height cut
+        _tap__h="$((${9} - ${7}))"
+        if [ "${_tap__h}" -ge "70" ] || { [ "${_tap__h}" -ge "30" ] && [ "${7}" -gt "230" ] && [ "${9}" -lt "1525" ]; }; then
+            [ X"${5}" = X"true" ] || { sleep 1; continue; }
+            _press ${_at}; sleep "${3:-1}"
+            return 0
+        fi
+        [ "${7}" -gt "800" ] && _sh 'input swipe 360 1250 360 600 500' >/dev/null || \
+            _sh 'input swipe 360 600 360 1100 500' >/dev/null
+        sleep 1
+    done
+    _lost "${1}"
+}
+
+#=================================== sign in ===================================
+
+_buttons() { #-> _btn: TEXT ID ENABLED BOUNDS of the buttons and errors of the
+             #sign-in form. The dump stays on the phone, the field does not leave
+             #it, and the file is gone before this returns
+    _btn="$(_sh 'F='"${_rt_dump}"'; uiautomator dump $F >/dev/null 2>&1; sed "s/<node/\n<node/g" $F | grep "^<node" | grep -v EditText | grep -v "password=\"true\"" | grep -E "class=\"android.widget.Button\"|id/[A-Za-z_]*([Bb]utton|btn|[Ee]rror|loginView)" | grep -oE " (text|resource-id|enabled|bounds)=\"[^\"]*\"" | tr -d "\n" | sed "s/ text=/\n text=/g"; echo; rm -f $F' | tr -d '\r')"
+}
+
+_enter_button() { #-> _at of "Entrar"
+    _at="$(printf "%s\\n" "${_btn}" | awk '
+        /^ text="Entrar"/ {
+            on = /enabled="true"/ ? "true" : "false"
+            sub(/.*bounds="/, ""); gsub(/[^0-9]+/, " "); sub(/^ /, ""); print on, $0; exit }')"
+    [ -n "${_at}" ]
+}
+
+_open() { #the app from cold. Now and then the phone drops a launch
+    _say "Abro BBVA"
+    for _open__i in 1 2 3; do
+        _sh "am force-stop ${_rt_app}; sleep 1; monkey -p ${_rt_app} -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1" >/dev/null
+        for _open__j in 1 2 3 4 5 6 7 8; do
+            sleep 1; _lit || return 1
+            case "$(_focus)" in "${_rt_app}/"*) return 0 ;; esac
+        done
+    done
+    _stop "BBVA no se abre"
+}
+
+_sign_in() {
+    _open || return 1
+    _tap "^Iniciar sesión\$" TextView 2 "^(Token Móvil|Cambiar usuario)\$" || return 1
+
+    #the phone's own dialog, over a form that is still empty
+    _sign_in__i="0"
+    until [ X"$(_focus)" = X"android" ]; do
+        _sign_in__i="$((${_sign_in__i} + 1))"; sleep 1
+        [ "${_sign_in__i}" -lt "10" ] || { \
+            _stop "el teléfono no ofreció la contraseña guardada de BBVA, o alguien lo tomó"; return 1; }
+    done
+    #it slides in: a dump taken too soon has nothing of it
+    for _sign_in__i in 1 2 3 4 5; do
+        sleep 1; _look android
+        _sign_in__yes="$(printf "%s\\n" "${_ui}" | awk -F "\\t" '
+            $9 ~ /contraseña guardada para BBVA/ { ok = 1 }
+            $7 == "autofill_dialog_yes" { b = $2 " " $3 " " $4 " " $5 " " $6 }
+            END { if (ok) print b }')"
+        [ -n "${_sign_in__yes}" ] && break
+    done
+    if [ -z "${_sign_in__yes}" ]; then
+        case "${_front}" in
+            android|"") _stop "el teléfono mostró un aviso que no es el de la contraseña guardada" ;;
+            *)          _lost ;;
+        esac
+        return 1
+    fi
+    _press ${_sign_in__yes}; sleep 3
+
+    #the app keeps "Entrar" off after the first fill: clear it, choose it again.
+    #nothing goes to the bank here, so a second try is free
+    for _sign_in__i in 1 2; do
+        _form="$(_focus)"
+        case "${_form}" in "${_rt_app}/"*) ;; *) _stop "BBVA no mostró su pantalla de entrada"; return 1 ;; esac
+        _sh 'input tap 250 490; sleep 2; input keyevent KEYCODE_MOVE_END; D=""; for i in $(seq 1 40); do D="$D 67"; done; input keyevent $D; sleep 1; input tap 250 490; sleep 2' >/dev/null
+        _buttons
+        #the suggestion is on the strip on top of the keyboard. Pressing where it
+        #should be with the keyboard elsewhere would type a wrong password
+        _sign_in__k="$(printf "%s\\n" "${_btn}" | sed -n -e 's/.*id\/loginView".*,\([0-9]*\)\]".*/\1/p')"
+        if [ X"${_sign_in__k}" = X"964" ] && _enter_button && [ X"${_at%% *}" = X"false" ]; then
+            _sh 'input tap 340 1008; sleep 2' >/dev/null
+            _buttons
+            _enter_button && [ X"${_at%% *}" = X"true" ] && break
+        fi
+        _at=""
+    done
+    [ -n "${_at}" ] && [ X"${_at%% *}" = X"true" ] || { \
+        _stop "el botón «Entrar» no se activó con la contraseña guardada; no se tocó"; return 1; }
+
+    _say "Entro, una sola vez"
+    _press ${_at}
+    _sign_in__i="0"
+    while sleep 2; _sign_in__f="$(_focus)"; [ X"${_sign_in__f}" = X"${_form}" ] || [ -z "${_sign_in__f}" ]; do
+        _sign_in__i="$((${_sign_in__i} + 1))"
+        [ "${_sign_in__i}" -lt "15" ] && continue
+        _buttons
+        if printf "%s\\n" "${_btn}" | grep -E "${_refused}" >/dev/null; then
+            _note - login-bad refused
+            _stop "BBVA rechazó la entrada (contraseña, bloqueo o huella)"
+        else
+            _note - login-bad nothing
+            _stop "BBVA no dejó entrar: siguió en la pantalla de la contraseña"
+        fi
+        return 1
+    done
+    _home
+}
+
+_home() { #the first screen behind the sign-in, whatever is on top of it
+    _home__i="0"; _home__no="0"
+    while [ "${_home__i}" -lt "15" ]; do
+        _home__i="$((${_home__i} + 1))"
+        _look; [ "${?}" -eq "2" ] && return 1
+        if _find "^Ver más\$" Button; then
+            _note - login-ok
+            _tap "^Ver más\$" Button && _tap "^Recargas y más\$" Button 1
+            return
+        fi
+        if [ "${_home__no}" -lt "3" ] && _find "${_decline}" Button; then
+            _say "Rechazo una oferta de BBVA"
+            _press ${_at}; _home__no="$((${_home__no} + 1))"
+        elif _find "^Entrar\$" Button || _find "${_refused}"; then
+            _note - login-bad refused
+            _stop "BBVA rechazó la entrada o pide otra cosa (contraseña, bloqueo, huella)"
+            return 1
+        elif [ "$((${_home__i} % 3))" -eq "0" ]; then
+            _sh 'input swipe 360 1250 360 500 700' >/dev/null
+        fi
+        sleep 1
+    done
+    _lost "Ver más"
+}
+
+#=================================== payment ===================================
+
+_check() { #NUMBER [final] -> _verdict: empty when the summary is the one to pay
+    _verdict="$(printf "%s\\n" "${_ui}" | awk -F "\\t" -v num="${1}" -v last="${2}" -v acc="${_account}" '
+        function bad(s) { if (!said++) print s }
+        { t[++n] = $9; cls[n] = $1; on[n] = $2 }
+        END {
+            for (i = 1; i <= n; i++) {
+                s = t[i]; gsub(/ /, "", s)
+                if (s ~ /^[0-9]+$/ && length(s) == 10) { if (s == num) mine++; else other++ }
+                if (t[i] == "Compañía" && t[i + 1] == "TELCEL") telcel++
+                if (t[i] == "Paquete" && t[i + 1] ~ / por 7 días$/) pack++
+                if (t[i] == "Monto" && t[i + 1] == "50.00 pesos mexicanos") price++
+                if (t[i] == "Monto a pagar") { totals++; if (t[i + 1] == "50.00 pesos mexicanos") total++ }
+                if (t[i] ~ /[Cc]omisi/) fee++
+                if (t[i] == "Saldo disponible") funds++
+                if (t[i] ~ /^(•)+ ?[0-9]+$/) { cards++; s = t[i]; gsub(/[^0-9]/, "", s); if (s == acc) card++ }
+                if (t[i] ~ /[0-9] pesos mexicanos$/ && t[i + 1] != "Saldo disponible" && t[i] != "50.00 pesos mexicanos") money++
+                if (t[i] == "Confirmar" && cls[i] == "Button") { buttons++; if (on[i] == "true") button++ }
+                if (t[i] == "Operación exitosa" || t[i] == "Código de seguridad") stale++
+            }
+            if (mine != 1 || other)        bad("el número no es el de la línea")
+            if (telcel != 1)               bad("la compañía no es TELCEL")
+            if (pack != 1)                 bad("el paquete no es el de 7 días")
+            if (price != 1)                bad("el monto no es 50.00")
+            if (fee)                       bad("aparece una comisión")
+            if (funds != 1 || cards != 1)  bad("hay más de una cuenta para pagar, o ninguna")
+            if (card != 1)                 bad("la cuenta no es la configurada")
+            if (last != "") {
+                if (totals != 1 || total != 1)   bad("el monto a pagar no es exactamente 50.00")
+                if (buttons != 1 || button != 1) bad("no está el botón «Confirmar»")
+                if (stale)                       bad("la pantalla es de otro pago")
+            }
+            if (money)                     bad("aparece otro monto además de 50.00")
+        }')"
+    [ -z "${_verdict}" ] || _stop "el resumen no cuadra: ${_verdict}"
+}
+
+_enough() { #whether the account has it. The figure is not shown to anybody
+    printf "%s\\n" "${_ui}" | awk -F "\\t" '
+        $9 == "Saldo disponible" { gsub(/[^0-9.]/, "", was); exit !(was + 0 >= 50) }
+        { was = $9 }'
+}
+
+_reach() { #NAME: from the top-up menu to the last screen before paying
+    _reach__n="$(_number "${1}")"
+    _say "${1}: busco el número y el paquete"
+    _tap "^Recargas y paquetes" Button 2 || return 1
+    _tap "^Contactos guardados" Button || return 1
+    _reach__r="$(printf "%s" "${_reach__n}" | sed -e 's/^\(..\)\(....\)/^\1 ?\2 ?/' -e 's/$/$/')"
+    _wait "${_reach__r}" "" 6 || { \
+        _stop "no encontré el número de ${1} en los contactos guardados: ${_reason}"; return 1; }
+    _tap "${_reach__r}" "" || return 1
+    _wait "Tu recarga 2 de 3" || return 1
+    for _reach__i in 1 2 3 4 5 6; do
+        _find "^50 pesos mexicanos.* por 7 días" RadioButton && break
+        _tap "^Ver todos" Button 1 "Tu recarga 2 de 3" || { \
+            _stop "no encontré el paquete de 50 pesos por 7 días: ${_reason}"; return 1; }
+        _look
+    done
+    _tap "^50 pesos mexicanos.* por 7 días" RadioButton 1 "Tu recarga 2 de 3" || return 1
+    _tap "^Continuar\$" Button 1 "Tu recarga 2 de 3" || return 1
+    _wait "3 de 3" && _wait "^Saldo disponible\$" || return 1
+    _look; _check "${_reach__n}" || return 1
+    if ! _enough; then
+        [ -n "${_dry}" ] || { _stop "la cuenta no tiene los 50 pesos"; return 1; }
+        _say "${1}: ojo, hoy la cuenta no tiene los 50 pesos"
+        _notes="${_notes}Ojo: hoy la cuenta no tiene los 50 pesos.${_rt_nl}"
+    fi
+    _tap "^CUENTA\$" TextView 1 "3 de 3" || return 1
+    _wait "^Confirmar\$" Button || return 1
+    sleep 1; _look; _check "${_reach__n}" final
+}
+
+_pay_press() { #NAME: the only place that spends. _ui is a screen just checked
+    _find "^Confirmar\$" Button || { _stop "no está el botón «Confirmar»"; return 1; }
+    [ X"${_front}" = X"${_rt_app}" ] || { _stop "BBVA no está al frente"; return 1; }
+    [ -z "${_dry}" ] || { _stop "error interno: un ensayo no paga"; return 1; }
+    _lit || return 1
+    _note "${1}" attempt || { _stop "no se pudo anotar el intento, no se pagó"; return 1; }
+    _paying="${1}"
+    #from here on there is a result to wait for, however long the run has taken
+    _deadline="$(($(date +%s) + 240))"
+    _press ${_at}
+    _say "${1}: toqué «Confirmar»"
+
+    _pay_press__i="0"; _pay_press__ok=""
+    while [ "${_pay_press__i}" -lt "25" ]; do
+        _pay_press__i="$((${_pay_press__i} + 1))"
+        sleep 1; _look; [ "${?}" -eq "2" ] && return 1
+        if _find "^Operación exitosa\$"; then
+            _pay_press__f="$(printf "%s\\n" "${_ui}" | awk -F "\\t" '
+                was == "Folio de operación" && $9 ~ /^[0-9]+$/ { print $9; exit } { was = $9 }')"
+            [ -n "${_pay_press__f}" ] || continue
+            [ X"${_pay_press__f}" = X"${_folio}" ] && { \
+                _stop "BBVA mostró el recibo de un pago anterior"; return 1; }
+            _receipt="${_pay_press__f}"
+            _note "${1}" paid "${_receipt}" || { \
+                _stop "se pagó con folio ${_receipt}, pero no se pudo anotar: usa --mark-paid ${1}"; return 1; }
+            _paying=""
+            return 0
+        fi
+        [ -z "${_pay_press__ok}" ] || continue
+        if _find "^Código de seguridad\$" && _find "Token móvil\\.\$"; then
+            #the app makes the code by itself; one that asks for anything more is
+            #a screen nobody has seen
+            if _find "[Hh]uella|NIP|(^| )PIN( |\$)|[Ii]ngresa|[Ii]ntroduce|[Ee]scribe|[Dd]igita"; then
+                _stop "BBVA pidió una huella, un PIN o un código escrito"; return 1
+            fi
+            _find "^Aceptar\$" Button && [ X"${_at%% *}" = X"true" ] || continue
+            _pay_press__ok="1"
+            _press ${_at}
+            _say "${1}: toqué «Aceptar» del Token móvil"
+        elif _pay_press__e="$(_complaint)" && [ -n "${_pay_press__e}" ]; then
+            _stop "BBVA dice: ${_pay_press__e}"; return 1
+        fi
+    done
+    _pay_press__e="$(_complaint)"
+    _stop "BBVA no mostró un recibo con folio${_pay_press__e:+. Dice: ${_pay_press__e}}"
+}
+
+_line() { #NAME
+    _reach "${1}" || return 1
+    if [ -n "${_dry}" ]; then
+        _say "${1}: todo cuadra. Paro antes de «Confirmar», no se pagó"
+        _done="${_done}${1}: el recorrido llegó hasta «Confirmar» y todo cuadra.${_rt_nl}"
+        return 0
+    fi
+    _last "${1}"
+    _pay_press "${1}" || return 1
+    _say "${1}: pagada, folio ${_receipt}"
+    _done="${_done}${1}: pagados 50 pesos el $(_when "$(date +%s)"), folio ${_receipt}. Próxima: $(_next "$(date +%s)").${_rt_nl}"
+}
+
+_run() { #NAME...
+    _started="$(date +%s)"
+    #from here every way out goes through _finish
+    trap _finish EXIT
+    trap '_reason="la corrida se interrumpió"; exit 130' HUP INT TERM
+    _todo="${*}"; _ran="${*}"
+    _take && _sign_in || exit 1
+    _run__first="1"
+    for _run__l in "${@}"; do
+        if [ -z "${_run__first}" ]; then
+            #close the top-up of the line before
+            printf "%s\\n" "${_ui}" | awk -F "\\t" '$7 == "btn-close" && $6 - $4 >= 40 { print $2, $3, $4, $5, $6 }' | \
+                { read -r _at || _at="true 608 94 688 206"; _press ${_at}; }
+            sleep 2
+        fi
+        _run__first=""
+        _line "${_run__l}" || exit 1
+        _todo="${_todo#"${_run__l}"}"; _todo="${_todo# }"
+    done
+    exit 0
+}
+
+_finish() { #leave the phone as it was, settle what is open and tell the owner
+    _finish__s="${?}"
+    trap - EXIT; trap '' HUP INT TERM
+    if [ -n "${_paying}" ]; then
+        _note "${_paying}" unclear "${_reason}"
+        _doubt="${_doubt}${_doubt:+ }${_paying}"
+    fi
+    _leave || _notes="${_notes}No pude cerrar BBVA ni volver a la pantalla de inicio: revisa el teléfono.${_rt_nl}"
+    _finish__t="$(_took "$(($(date +%s) - ${_started}))")"
+    if [ "${_finish__s}" -eq "0" ]; then
+        _say "Listo, en ${_finish__t}"
+        [ -n "${_dry}" ] && _finish__h="ensayo correcto, no se pagó nada" || _finish__h="pagada ${_ran}"
+        _mail "Recargas Telcel: ${_finish__h}" "${_done}${_notes}Duró ${_finish__t}."
+        exit 0
+    fi
+    [ -n "${_reason}" ] || _reason="error interno"
+    _say "PARÉ: ${_reason}"
+    [ -z "${_doubt}" ] || _say "${_doubt}: el pago quedó en duda. Revisa en BBVA si se cobró"
+    _failed
+    exit 1
+}
+
+_failed() { #the mail of a run that did not end well
+    if [ -n "${_doubt}" ]; then
+        _failed__m="¿Se movió dinero? PUEDE QUE SÍ, en ${_doubt}: se tocó «Confirmar» y no hay recibo.
+Revisa los movimientos en BBVA ANTES de repetir. No se volverá a pagar sola.
+  Si aparece el cobro:    recargas-telcel --mark-paid ${_doubt##* }
+  Si no aparece el cobro: recargas-telcel --force ${_doubt##* }"
+        _failed__h="REVISAR, pago en duda (${_doubt})"
+    else
+        _failed__m="¿Se movió dinero? No en lo que faltó: no se llegó a tocar «Confirmar»."
+        _failed__h="FALLÓ"
+        [ -z "${_dry}" ] || _failed__h="falló el ensayo, no se pagó nada"
+    fi
+    if [ -n "${_dry}" ]; then
+        _failed__n="Era un ensayo."
+    elif _login_blocked; then
+        _failed__n="Para no bloquear tu acceso a BBVA, ya no se intentará solo. Ejecuta a mano:
+  recargas-telcel"
+    else
+        _failed__n="Lo que faltó y no está en duda se intenta otra vez mañana, si está puesto en cron.
+Para hacerlo ya: recargas-telcel"
+    fi
+    _mail "Recargas Telcel: ${_failed__h}" "Qué pasó: ${_reason}.
+Sin terminar: ${_todo:-nada}
+${_done:+
+Lo que sí salió:
+${_done}}${_notes}
+${_failed__m}
+
+${_failed__n}
+
+A mano, en el teléfono:
+${_rt_manual}"
+}
+
+#===================================== mail ====================================
+
+_mail() { #SUBJECT BODY. The credentials go from their file to curl's stdin and
+          #are never an argument, which any process could read
+    [ -n "${_mail_to}" ] && [ -n "${_smtp}" ] || return 0
+    [ -r "${_smtp}" ] || { _say "No mandé el correo: no se puede leer ${_smtp}"; return 1; }
+    _mail__from="$(_conf from "${_smtp}")"
+    _mail__f="${_rt_state}/.mail"
+    {   printf "%s\\n" "From: ${_mail__from}" "To: ${_mail_to}" \
+            "Subject: =?UTF-8?B?$(printf "%s" "${1}" | base64 -w 0)?=" \
+            "Date: $(LC_ALL=C date -R)" "Message-ID: <recargas-telcel.$(date +%s).${$}@${_mail__from##*@}>" \
+            "MIME-Version: 1.0" "Content-Type: text/plain; charset=UTF-8" \
+            "Content-Transfer-Encoding: base64" ""
+        printf "%s\\n" "${2}" | base64
+    } > "${_mail__f}"
+    case "$(_conf security "${_smtp}")" in
+        tls|ssl)  _mail__u="smtps"; _mail__o="" ;;
+        *)        _mail__u="smtp"; _mail__o="ssl-reqd" ;;
+    esac
+    _mail__s="1"
+    for _mail__i in 1 2 3; do
+        {   printf "%s\\n" "url = \"${_mail__u}://$(_conf host "${_smtp}"):$(_conf port "${_smtp}")\"" \
+                "mail-from = \"${_mail__from}\"" "mail-rcpt = \"${_mail_to}\"" "${_mail__o}"
+            printf "%s:%s" "$(_conf user "${_smtp}")" "$(_conf password "${_smtp}")" | \
+                sed -e 's/[\\"]/\\&/g' -e 's/^/user = "/' -e 's/$/"/'
+            printf "\\n"
+        } | curl -s --crlf --max-time 60 -K - -T "${_mail__f}" >/dev/null 2>&1 && { _mail__s="0"; break; }
+        sleep 10
+    done
+    rm -f "${_mail__f}"
+    [ "${_mail__s}" -eq "0" ] && _say "Correo enviado" || _say "No se pudo mandar el correo"
+    return "${_mail__s}"
+}
+
+#=================================== commands ==================================
+
+_lock() { #one at a time, for as long as this process lives
+    exec 9>>"${_rt_state}/lock" || _die "no se puede escribir en ${_rt_state}"
+    flock -n 9 && return 0
+    [ -n "${_auto}" ] && exit 0
+    _die "ya hay otra corrida en marcha"
+}
+
+_settle() { #an attempt with no end and no report is a run that was cut short,
+            #by a power cut for one. Nobody has been told yet
+    _settle__d=""
+    for _settle__l in ${_names}; do
+        _last "${_settle__l}" || _die "no se puede leer ${_rt_history}"
+        [ -n "${_open}" ] && [ -z "${_marked}" ] || continue
+        _note "${_settle__l}" unclear "la corrida se cortó" || _die "no se puede escribir en ${_rt_history}"
+        _settle__d="${_settle__d}${_settle__d:+ }${_settle__l}"
+    done
+    [ -n "${_settle__d}" ] || return 0
+    _doubt="${_settle__d}"; _todo="${_settle__d}"
+    _reason="la corrida anterior se cortó después de tocar «Confirmar»"
+    _say "${_doubt}: ${_reason}. Revisa en BBVA si se cobró"
+    _failed
+    _doubt=""; _todo=""; _reason=""
+}
+
+_pay() { #what is due
+    _lock; _settle
+    _pay__l=""
+    for _pay__n in ${_names}; do
+        _is_due "${_pay__n}" && _pay__l="${_pay__l} ${_pay__n}"
+    done
+    if [ -z "${_pay__l}" ]; then
+        [ -n "${_auto}" ] || { printf "%s\\n" "No toca pagar ninguna línea."; _status; }
+        return 0
+    fi
+    if [ -n "${_auto}" ] && _login_blocked; then
+        _say "No intento entrar: BBVA no dejó la última vez. Hay que correrlo a mano"
+        return 1
+    fi
+    _run ${_pay__l}
+}
+
+_dry_run() {
+    _dry="1"; _lock
+    [ -n "${_arg}" ] || { _run ${_names}; return; }
+    _name "${_arg}"; _run "${_name__n}"
+}
+
+_ask() { #QUESTION: a yes typed by a person
+    [ -t 0 ] || _die "esto lo confirma una persona, desde una terminal"
+    printf "%s" "${1} Escribe «si» para seguir: "
+    read -r _ask__a || _ask__a=""
+    case "${_ask__a}" in si|sí|SI|Si|Sí|SÍ) return 0 ;; esac
+    _die "no se hizo nada"
+}
+
+_force() {
+    _name "${_arg}"; _lock; _settle; _last "${_name__n}" || _die "no se puede leer ${_rt_history}"
+    [ -z "${_paid}" ] || printf "%s\\n" "${_name__n}: último pago el $(_when "${_paid}"), la próxima toca el $(_next "${_paid}")."
+    [ -z "${_open}" ] || printf "%s\\n" "${_name__n}: hay un pago EN DUDA del $(_when "${_open}"). Mira antes en BBVA que no se haya cobrado."
+    _ask "Se pagan 50 pesos por ${_name__n} ahora."
+    _run "${_name__n}"
+}
+
+_mark_paid() {
+    _name "${_arg}"; _lock; _last "${_name__n}" || _die "no se puede leer ${_rt_history}"
+    _mark_paid__t="${_open:-$(date +%s)}"
+    _ask "Se anota ${_name__n} como pagada el $(_when "${_mark_paid__t}"), sin pagar nada."
+    _note "${_name__n}" paid "a mano" "${_mark_paid__t}" || _die "no se pudo anotar"
+    printf "%s\\n" "Anotado. Próxima: $(_next "${_mark_paid__t}")"
+}
+
+_status() {
+    for _status__l in ${_names}; do
+        _last "${_status__l}" || _die "no se puede leer ${_rt_history}"
+        if [ -n "${_open}" ]; then
+            printf "%s\\n" "${_status__l}: EN DUDA, intento del $(_when "${_open}") sin recibo. No se paga sola." \
+                "    si en BBVA aparece el cobro: recargas-telcel --mark-paid ${_status__l}" \
+                "    si no aparece:               recargas-telcel --force ${_status__l}"
+        elif [ -z "${_paid}" ]; then
+            printf "%s\\n" "${_status__l}: sin ningún pago anotado, no se paga sola. Usa --force o --mark-paid"
+        else
+            _is_due "${_status__l}" && _status__d="TOCA" || _status__d="próxima"
+            printf "%s\\n" "${_status__l}: último pago $(_when "${_paid}") (folio ${_folio}), ${_status__d} $(_next "${_paid}")"
+        fi
+    done
+    _login_blocked && printf "%s\\n" "BBVA no dejó entrar la última vez: cron no lo intenta hasta que lo corras a mano"
+    _cron_read 2>/dev/null && [ -n "$(_cron_edit get)" ] && printf "%s\\n" "Automático: sí, por cron" || \
+        printf "%s\\n" "Automático: no. Se activa con: recargas-telcel --cron"
+}
+
+#===================================== cron ====================================
+
+_self() { #the path of this file that lasts
+    #the link shundle keeps in its bin directory survives the bundle moving. On
+    #a first install PostInstall runs before the links are made, so there it is
+    #this file where it is, and the next update changes the line to the link
+    _self__l="${SHUNDLE_BIN:-${HOME}/.bin}/recargas-telcel"
+    [ -x "${_self__l}" ] && { printf "%s" "${_self__l}"; return 0; }
+    case "${0}" in
+        */*) _self__d="${0%/*}" ;;
+        *)   _self__d="." ;;
+    esac
+    [ -f "${_self__d:-/}/${0##*/}" ] || { _err "no sé dónde está este script: ${0}"; return 1; }
+    _self__l="$(cd -- "${_self__d:-/}" && pwd)/${0##*/}"
+    [ -x "${_self__l}" ] || { _err "cron no podría correr ${_self__l}, no es ejecutable"; return 1; }
+    printf "%s" "${_self__l}"
+}
+
+_cron_read() { #_cron_read__tab, to the last newline. 1: it could not be read
+    command -v crontab >/dev/null 2>&1 || { _err "no hay crontab en este sistema"; return 1; }
+    #the x keeps the newlines at the end, which $() would drop
+    _cron_read__tab="$(crontab -l 2>/dev/null; _cron_read__s="${?}"; printf "x"; exit "${_cron_read__s}")"
+    _cron_read__s="${?}"
+    _cron_read__tab="${_cron_read__tab%x}"
+    [ "${_cron_read__s}" -eq "0" ] && return 0
+    #having no crontab and failing to read it are the same exit status, and only
+    #the first may be written over
+    _cron_read__e="$(LC_ALL=C crontab -l 2>&1 >/dev/null)"
+    case "${_cron_read__e}" in
+        *"no crontab for"*) _cron_read__tab=""; return 0 ;;
+    esac
+    _err "no se puede leer tu crontab, no lo toco: ${_cron_read__e}"
+    return 1
+}
+
+_cron_edit() { #put|cut|get [COMMAND]: the crontab with our line in it once,
+               #or without it, or only the command of that line
+    #ours is a line whose whole command is this script and --auto. One that only
+    #mentions it, or does something else besides, is somebody's own
+    printf "%s" "${_cron_read__tab}" | RECARGAS_TELCEL_CMD="${2}" awk -v op="${1}" '
+        {
+            ours = 0
+            if ($0 !~ /^[ \t]*[#@]/ && match($0, /^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+/)) {
+                when = substr($0, 1, RLENGTH); cmd = substr($0, RLENGTH + 1)
+                ours = (cmd ~ /^(([^ \t\047]*\/)?recargas-telcel|\047([^\047]*\/)?recargas-telcel\047)[ \t]+--auto[ \t]*$/)
+            }
+            if (op == "get") { if (ours) { print cmd; exit } }
+            else if (!ours) print
+            else if (op == "put" && !put++) print when ENVIRON["RECARGAS_TELCEL_CMD"]
+        }
+        END { if (op == "put" && !put) print "0 5 * * * " ENVIRON["RECARGAS_TELCEL_CMD"] }'
+}
+
+_cron_write() { #put|cut [COMMAND] -> 2: there was nothing to change
+    _cron_write__n="$(_cron_edit "${@}"; printf "x")"
+    [ X"${_cron_write__n%x}" = X"${_cron_read__tab}" ] && return 2
+    printf "%s" "${_cron_write__n%x}" | crontab - || { _err "crontab no aceptó el cambio"; return 1; }
+}
+
+_cron() {
+    _cron__p="$(_self)" || return 1
+    _cron_read || return 1
+    #a % is a newline to cron, and a space ends the command
+    case "${_cron__p}" in
+        *\'*) _err "cron no admite una ruta con comilla: ${_cron__p}"; return 1 ;;
+        *[!A-Za-z0-9_./@:+,-]*) _cron__p="'$(printf "%s" "${_cron__p}" | sed -e 's:%:\\%:g')'" ;;
+    esac
+    _cron_write put "${_cron__p} --auto"
+    case "${?}" in
+        0) printf "%s\\n" "en tu crontab, cada día: ${_cron__p} --auto" ;;
+        2) printf "%s\\n" "recargas-telcel ya está en tu crontab, nada que hacer" ;;
+        *) return 1 ;;
+    esac
+}
+
+_no_cron() {
+    command -v crontab >/dev/null 2>&1 || return 0
+    _cron_read || return 1
+    _cron_write cut
+    case "${?}" in
+        0) printf "%s\\n" "quitado de tu crontab, el historial sigue en ${_rt_state}" ;;
+        2) printf "%s\\n" "recargas-telcel no está en tu crontab, nada que hacer" ;;
+        *) return 1 ;;
+    esac
+}
+
+_do="pay"; _arg=""; _auto=""; _dry=""
+_serial=""; _driving=""; _slept=""; _paying=""; _reason=""
+_doubt=""; _done=""; _notes=""; _todo=""; _receipt=""; _folio=""; _away="0"
+while [ "${#}" -gt "0" ]; do
+    case "${1}" in
+        -h|--help)    _usage; exit 0 ;;
+        -n|--dry-run) _do="dry_run"
+                      case "${2}" in ""|-*) ;; *) _arg="${2}"; shift ;; esac ;;
+        --force)      _do="force" ;;
+        --mark-paid)  _do="mark_paid" ;;
+        -s|--status)  _do="status" ;;
+        --auto)       _auto="1" ;;
+        --cron)       _do="cron" ;;
+        --no-cron)    _do="no_cron" ;;
+        *)            _err "opción desconocida '${1}'"; _usage >&2; exit 1 ;;
+    esac
+    case "${1}" in
+        --force|--mark-paid)
+            [ -n "${2}" ] || _die "a '${1}' le falta el nombre de la línea, ver recargas-telcel --status"
+            _arg="${2}"; shift ;;
+    esac
+    shift
+done
+
+#cron installs itself where there is no configuration yet
+case "${_do}" in cron|no_cron) ;; *) _load ;; esac
+"_${_do}"

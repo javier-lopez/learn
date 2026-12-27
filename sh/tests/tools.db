@@ -1051,6 +1051,248 @@ pxe && test -d pxe_setup && test -f pxe_setup/menu.c32
 pxe cui && test -d cui && test -f cui/menu.c32
 @end
 
+@begin{recargas-telcel}
+#no phone, no bank and no mail server is touched here: adb runs what it is given
+#against a phone made of files in this sandbox, curl keeps the mail, and sleep
+#does not. The numbers, the names, the account and the password are invented
+HOME="$(pwd)"; export HOME
+unset SHUNDLE_BIN XDG_CONFIG_HOME XDG_STATE_HOME
+RECARGAS_TELCEL_WAIT="0"; export RECARGAS_TELCEL_WAIT
+PHONE="${HOME}/phone"; export PHONE
+STATE="${HOME}/.local/state/recargas-telcel"; HIST="${STATE}/history"; CONF="${HOME}/.config/recargas-telcel/config"
+TOOL="$(cd ../../tools && pwd)/recargas-telcel"
+mkdir -p fakebin phone/bin "${STATE}" "${CONF%/*}"
+recargas-telcel --help >/dev/null; test X"${?}"               = X"0"
+recargas-telcel --bogus 2>/dev/null; test X"${?}"             = X"1"
+recargas-telcel 2>&1 | grep "falta la configuración" >/dev/null
+printf "%s\n" "ADB=box exec adb" "MODEL=FAKE-1" "ACCOUNT=7777" "LINE=casa 5500000001" "LINE=Tia 5500000002" "MAIL_TO=me@example.org" "SMTP=${HOME}/smtp" > "${CONF}"
+printf "%s\n" "host=mail.example.org" "port=465" "security=tls" "user=someone" 'password=MailSecret"1' "from=robot@example.org" > smtp
+#the fake phone: state is the name of the screen, mode what goes wrong today
+printf "%s\n" '#!/bin/sh' 'exit 0' > fakebin/sleep
+printf "%s\n" '#!/bin/sh' 'shift 2; [ "$1" = devices ] && { [ -f "$PHONE/gone" ] || printf "List\nfake:1\tdevice\n"; exit; }' \
+    'shift 2; PATH="$PHONE/bin:$PATH"; export PATH; if [ "$1" = exec-out ]; then exec "$PHONE/bin/uiautomator" dump -; fi' \
+    'exec sh -c "$(printf "%s" "$2" | sed "s:/data/local/tmp:$PHONE:g")"' > fakebin/box
+printf "%s\n" '#!/bin/sh' 'n="$(ls "$HOME"/mail.[0-9]* 2>/dev/null | wc -l)"; printf "%s\n" "$*" > "$HOME/curl.args"; cat > "$HOME/curl.conf"' \
+    'while [ $# -gt 0 ]; do [ "$1" = -T ] && f="$2"; shift; done; { sed "/^$/q" "$f"; sed "1,/^$/d" "$f" | base64 -d; } > "$HOME/mail.$n"' > fakebin/curl
+printf "%s\n" '#!/bin/sh' 'echo FAKE-1' > phone/bin/getprop
+printf "%s\n" '#!/bin/sh' 'exit 0' > phone/bin/wm
+printf "%s\n" '#!/bin/sh' '[ "$(cat "$PHONE/state")" != off ]' > phone/bin/pidof
+printf "%s\n" '#!/bin/sh' 'echo off > "$PHONE/state"' > phone/bin/am
+printf "%s\n" '#!/bin/sh' 'echo landing > "$PHONE/state"; echo opened >> "$PHONE/did"' > phone/bin/monkey
+printf "%s\n" '#!/bin/sh' 's="$(cat "$PHONE/state")"; case "$1" in' \
+    'power) echo "  mWakefulness=$(cat "$PHONE/wake")"; echo "  mLastWakeTime=1000 (${AGO:-900000} ms ago)"; echo " mLastUserActivityTime(excludingAttention)=1000" ;;' \
+    'telephony.registry) echo "    mCallState=0" ;;' \
+    'window) echo "    isKeyguardShowing=$(cat "$PHONE/guard")"; case "$s" in off) w="$(cat "$PHONE/front")" ;; dialog) w=android ;; landing|form) w="com.bancomer.mbanking/$s" ;; *) w="com.bancomer.mbanking/main" ;; esac; echo "  mCurrentFocus=Window{$$ u0 $w}" ;;' \
+    'esac' > phone/bin/dumpsys
+#what each press does. A press on nothing is written down as a miss
+printf "%s\n" '#!/bin/sh' 's="$(cat "$PHONE/state")"; m="$(cat "$PHONE/mode")"; go() { echo "$1" > "$PHONE/state"; }; did() { echo "$1" >> "$PHONE/did"; }' \
+    'case "$1" in swipe) [ "$s" = packs1 ] && go packs2; exit 0 ;; keyevent) case "$*" in *"67 67"*) echo no > "$PHONE/filled"; echo 1 > "$PHONE/clear" ;; *HOME*) did home ;; *WAKEUP*) echo Awake > "$PHONE/wake" ;; *SLEEP*) echo Asleep > "$PHONE/wake" ;; esac; exit 0 ;; esac' \
+    'x="$2"; y="$3"; in_() { [ "$y" -gt "$1" ] && [ "$y" -lt "$2" ]; }; case "$s" in' \
+    'landing) in_ 656 692 && { echo no > "$PHONE/filled"; rm -f "$PHONE/clear"; go dialog; exit; } ;;' \
+    'dialog) in_ 1408 1488 && [ "$x" -gt 446 ] && { go form; exit; } ;;' \
+    'form) in_ 451 523 && exit; in_ 964 1052 && { [ -f "$PHONE/clear" ] && [ "$m" != nochip ] && echo yes > "$PHONE/filled"; exit; }; in_ 788 900 && { did enter; case "$m" in badlogin|stuck) ;; *) go offer ;; esac; exit; } ;;' \
+    'offer) in_ 1388 1484 && { did declined; go home; exit; } ;;' \
+    'home) in_ 628 790 && [ "$x" -gt 338 ] && { go more; [ "$m" = taken ] && go off; exit; } ;;' \
+    'more) in_ 1392 1514 && { go menu; exit; } ;;' \
+    'menu) in_ 248 472 && { go step1; exit; } ;;' \
+    'step1) in_ 1338 1466 && { go list; exit; } ;;' \
+    'list) in_ 864 912 && { echo 5500000001 > "$PHONE/cur"; go packs0; exit; }; in_ 1064 1112 && { echo 5500000002 > "$PHONE/cur"; go packs0; exit; } ;;' \
+    'packs0) in_ 1400 1480 && { go packs1; exit; } ;;' \
+    'packs2) in_ 900 1012 && { : > "$PHONE/chosen"; exit; }; in_ 1300 1400 && [ -f "$PHONE/chosen" ] && { rm "$PHONE/chosen"; go step3; exit; } ;;' \
+    'step3) in_ 496 544 && { go final; [ "$m" = dark ] && echo Asleep > "$PHONE/wake"; exit; } ;;' \
+    'final) in_ 94 206 && { go menu; exit; }; in_ 1400 1496 && { did confirm; [ "$m" = cut ] && kill -9 "$(cat "$PHONE/pid")"; tail -n 1 "$HOME/.local/state/recargas-telcel/history" >> "$PHONE/seen"; go token; exit; } ;;' \
+    'token) in_ 1388 1500 && { did accept; go receipt; exit; } ;;' \
+    'receipt) in_ 94 206 && { go menu; exit; } ;;' \
+    'esac; did "miss $s $x $y"' > phone/bin/input
+#what each screen has on it. The field of the form holds the password in clear,
+#which a real one does not, to see that it goes nowhere
+printf "%s\n" '#!/bin/sh' 's="$(cat "$PHONE/state")"; m="$(cat "$PHONE/mode")"; c="$(cat "$PHONE/cur")"; [ "$2" = - ] || exec > "$2"' \
+    'n() { printf "<node index=\"0\" text=\"%s\" resource-id=\"x:id/%s\" class=\"android.widget.%s\" package=\"%s\" content-desc=\"\" enabled=\"%s\" password=\"%s\" bounds=\"[%s,%s][%s,%s]\" />" "$2" "$7" "$1" "${p:-com.bancomer.mbanking}" "${8:-true}" "${9:-false}" "$3" "$4" "$5" "$6"; }' \
+    'pay() { n View "Forma de pago 3 de 3" 32 256 688 352; if [ "$m" = other ]; then n TextView 5500000009 208 64 382 64; else n TextView "$c" 208 64 382 64; fi; n TextView "Compañía" 64 64 206 64; n TextView TELCEL 546 64 656 64; n TextView Paquete 64 64 178 78; n TextView "500 MB por 7 días" 404 64 656 78; n TextView Monto 64 94 154 142; n TextView "50.00 pesos mexicanos" 544 94 656 142; n TextView CUENTA 64 496 400 544; n TextView "•7777" 64 560 146 608; if [ "$m" = poor ]; then n TextView "12.34 pesos mexicanos" 462 496 656 544; else n TextView "9,876.54 pesos mexicanos" 462 496 656 544; fi; n TextView "Saldo disponible" 430 544 656 592; [ "$m" != two ] || { n TextView CUENTA 64 696 400 744; n TextView "•8888" 64 760 146 808; n TextView "1.00 pesos mexicanos" 462 696 656 744; n TextView "Saldo disponible" 430 744 656 792; }; }' \
+    'last() { pay; [ "$m" != fee ] || { n TextView "Comisión" 64 850 154 890; n TextView "3.00 pesos mexicanos" 544 850 656 890; }; n TextView "Monto a pagar" 216 1208 504 1256; if [ "$m" = total ]; then n TextView "53.00 pesos mexicanos" 216 1256 504 1352; else n TextView "50.00 pesos mexicanos" 216 1256 504 1352; fi; n Button Confirmar 34 1400 686 1496; n Button Cerrar 608 94 688 206 btn-close; }' \
+    'case "$s" in off) p=launcher n TextView Apps 0 0 720 90 ;; landing) n Button "Cambiar usuario" 64 538 317 586; n TextView "Iniciar sesión" 266 656 455 692 ;;' \
+    'dialog) p=android; n TextView "¿Quieres usar la contraseña guardada para BBVA México?" 160 1005 560 1153 title; n Button "No, gracias" 48 1408 245 1488 autofill_dialog_no; n Button Continuar 446 1408 672 1488 autofill_dialog_yes ;;' \
+    'form) n FrameLayout "" 0 224 720 964 loginView; n EditText BankSecret1 32 451 608 523 editText true true; e=false; [ "$(cat "$PHONE/filled")" = yes ] && e=true; n Button Entrar 32 788 688 900 primaryActionButton "$e"; [ "$m" != badlogin ] || n TextView "Contraseña incorrecta" 32 530 688 560 errorText ;;' \
+    'offer) n Button Continuar 32 1260 688 1356; n Button "En otro momento" 32 1388 688 1484 ;; home) n Button Transferir 32 628 170 790; n Button "Ver más" 338 628 476 790 ;;' \
+    'more) n Button "Recargas y más" 32 1392 688 1514 ;; menu) n Button "Recargas y paquetes Recarga tu teléfono" 32 248 688 472 ;; step1) n Button "Contactos guardados" 32 1338 688 1466 ;;' \
+    'list) n TextView 5500000001 242 864 416 912; [ "$m" = nocontact ] || n TextView "55 0000 0002" 242 1064 416 1112 ;;' \
+    'packs0) n View "Tu recarga 2 de 3" 32 256 688 300; n RadioButton "150 pesos mexicanos 2.5 GB por 25 días" 32 900 688 1012; n Button "Ver todos (3 más)" 208 1400 512 1480 ;;' \
+    'packs1|packs2) n View "Tu recarga 2 de 3" 32 256 688 300; y=900; [ "$s" = packs1 ] && y=1520; n RadioButton "50 pesos mexicanos 500 MB por 7 días" 32 "$y" 688 "$((y == 900 ? 1012 : 1532))"; n Button Continuar 32 1300 688 1400 x "$([ -f "$PHONE/chosen" ] && echo true || echo false)" ;;' \
+    'step3) pay ;; final) last ;; token) last; case "$m" in silent) ;; error) n TextView "No pudimos procesar tu pago 12345" 64 600 656 700 ;; *) n TextView "Código de seguridad" 170 96 550 192; [ "$m" != pin ] || n TextView "Ingresa tu NIP" 60 700 600 760; n View "automática a través de tu Token móvil." 86 694 634 730; n Button Aceptar 32 1388 688 1500 ;; esac ;;' \
+    'receipt) if [ "$m" = nofolio ]; then n TextView "En proceso" 280 690 440 726; else n TextView "Operación exitosa" 64 478 656 670; n TextView "Folio de operación" 64 1382 314 1430; n TextView "00$(wc -l < "$PHONE/did")" 482 1382 656 1430; fi; n Button Cerrar 608 94 688 206 btn-close ;; esac' > phone/bin/uiautomator
+chmod +x fakebin/* phone/bin/*
+PATH="${HOME}/fakebin:${PATH}"; export PATH
+#ago DAYS [HOUR] is that day at that time; phone [MODE] a phone at rest, history
+#NAME EPOCH ... the payments on record, and count WHAT how often it was done
+ago() { date -d "$(date -d "-${1} days" +%F) ${2:-12:00:00}" +%s; }
+phone() { echo off > phone/state; echo Asleep > phone/wake; echo false > phone/guard; echo com.fake.launcher/x > phone/front; echo 0 > phone/cur; echo "${1:-ok}" > phone/mode; rm -f phone/chosen mail.* phone/seen; : > phone/did; }
+history() { : > "${HIST}"; while [ "${#}" -gt 0 ]; do printf "%s\t%s\tpaid\t0001\n" "${2}" "${1}" >> "${HIST}"; shift 2; done; }
+count() { grep -c "^${1}" phone/did; }
+clean() { test X"$(cat phone/state)" = X"off" && test ! -e phone/recargas-telcel.xml && test X"$(tail -n 1 phone/did)" = X"home"; }
+typed() { printf "%s\n" "${1}" | script -qec "${2}" /dev/null; }
+secret() { grep -r -e BankSecret1 -e 9,876 -e 9876 "${STATE}" out mail.* 2>/dev/null; }
+#@section{due}
+#89 days is not yet, 90 is, and the hour of the payment does not push it a day
+phone; history casa "$(ago 89 00:00:00)" Tia "$(ago 1)"
+recargas-telcel > out; grep "No toca pagar ninguna" out >/dev/null
+test X"$(cat phone/did)"                                      = X""
+test X"$(recargas-telcel --auto 2>&1)"                        = X""
+test ! -e mail.0
+#a line with no payment on record is not one that is due
+: > "${HIST}"
+recargas-telcel | grep "casa: sin ningún pago anotado" >/dev/null
+test X"$(cat phone/did)"                                      = X""
+#the one that is due is paid, the other is not, and the history says so
+history casa "$(ago 90 23:59:59)" Tia "$(ago 1)"
+recargas-telcel --status | grep "^casa: .*TOCA $(date +%d/%m/%Y)" >/dev/null
+recargas-telcel > out 2>&1; test X"${?}"                      = X"0"
+test X"$(count confirm) $(count accept) $(count enter) $(count miss)" = X"1 1 1 0"
+test X"$(cat phone/wake)"                                     = X"Asleep"
+test X"$(count declined)"                                     = X"1"
+test X"$(tail -n 1 "${HIST}" | cut -f2,3)"                    = X"casa	paid"
+clean
+#the attempt was on the disk by the time the button was pressed
+test X"$(cut -f2,3 phone/seen)"                               = X"casa	attempt"
+#one mail, which says it, and no secret in it, on the screen or in the log
+test X"$(ls mail.* | wc -l)"                                  = X"1"
+grep "casa: pagados 50 pesos" mail.0 >/dev/null
+test X"$(sed -n 's/^Subject: =?UTF-8?B?\(.*\)?=/\1/p' mail.0 | base64 -d)" = X"Recargas Telcel: pagada casa"
+test -z "$(secret)"
+grep "MailSecret" curl.args; test X"${?}"                     = X"1"
+grep -F 'user = "someone:MailSecret\"1"' curl.conf >/dev/null
+test ! -e "${STATE}/.mail"
+#the second run of the day pays nothing and does not open the app
+recargas-telcel >/dev/null
+test X"$(count confirm) $(count opened)"                      = X"1 1"
+#both on the same day are one sign-in, two payments, one mail, with no more
+#environment than cron gives
+phone; history casa "$(ago 90)" Tia "$(ago 200)"
+env -i HOME="${HOME}" PATH="${HOME}/fakebin:/usr/bin:/bin" PHONE="${PHONE}" /bin/sh "${TOOL}" --auto > out 2>&1; test X"${?}"               = X"0"
+test X"$(cat out)"                                            = X""
+test X"$(count confirm) $(count accept) $(count enter) $(count miss)" = X"2 2 1 0"
+test X"$(tail -n 5 "${HIST}" | cut -f2,3 | tr '\n\t' ' .')"   = X"-.login-ok casa.attempt casa.paid Tia.attempt Tia.paid "
+test X"$(ls mail.* | wc -l)"                                  = X"1"
+#@section{dry-run}
+#all the way to the last button, for one line or for all, and no further
+phone; history casa "$(ago 1)" Tia "$(ago 1)"; cp "${HIST}" before
+recargas-telcel --dry-run > out 2>&1; test X"${?}"            = X"0"
+test X"$(count confirm) $(count enter) $(count miss)"         = X"0 1 0"
+test X"$(grep -c 'todo cuadra' out)"                          = X"2"
+grep -v login-ok "${HIST}" | cmp - before
+clean
+phone; recargas-telcel --dry-run tia > out 2>&1
+test X"$(grep -c 'Tia: todo cuadra' out) $(grep -c 'casa:' out)" = X"1 0"
+recargas-telcel --dry-run nobody 2>/dev/null; test X"${?}"    = X"1"
+#@section{refused}
+#whatever does not add up on the screens stops before paying
+stops() { phone "${1}"; history casa "$(ago 100)" Tia "$(ago 100)"; recargas-telcel --auto; test X"${?}" = X"1" && test X"$(count confirm)" = X"0" && test X"$(count enter)" = X"${3:-1}" && clean && ! grep attempt "${HIST}" && grep -F "${2}" mail.0 && grep "no se llegó a tocar" mail.0 && test -z "$(secret)"; }
+stops other "el número no es el de la línea"
+stops two "más de una cuenta"
+stops fee "aparece una comisión"
+stops total "el monto a pagar no es exactamente 50.00"
+stops poor "la cuenta no tiene los 50 pesos"
+stops nochip "no se activó" 0
+#somebody takes the phone halfway, or turns its screen off
+stops taken "alguien tomó el teléfono"
+stops dark "la pantalla se apagó"
+#the account has to be the one in the configuration
+sed -i -e 's/7777/1111/' "${CONF}"
+stops ok "la cuenta no es la configurada"
+sed -i -e 's/1111/7777/' "${CONF}"
+#the second line failing takes nothing away from the first one
+phone nocontact; history casa "$(ago 100)" Tia "$(ago 100)"
+recargas-telcel >/dev/null 2>&1; test X"${?}"                 = X"1"
+test X"$(count confirm)"                                      = X"1"
+grep "casa: pagados 50 pesos" mail.0 >/dev/null
+grep "Sin terminar: Tia" mail.0 >/dev/null
+#@section{login}
+#a password refused is not sent again by cron the day after, only by a person
+stops badlogin "rechazó la entrada"
+rm mail.*; recargas-telcel --auto; test X"${?}"               = X"1"
+test X"$(count enter)"                                        = X"1"
+test ! -e mail.0
+#a sign-in that went nowhere may be the network: one more day, and no more
+stops stuck "siguió en la pantalla de la contraseña"
+recargas-telcel --auto; test X"${?}"                          = X"1"
+recargas-telcel --auto; test X"${?}"                          = X"1"
+test X"$(count enter)"                                        = X"2"
+echo ok > phone/mode; recargas-telcel >/dev/null
+test X"$(count enter) $(count confirm)"                       = X"3 2"
+#@section{unclear}
+#an attempt with no receipt is never paid again by itself, and the line after it
+#is not tried
+doubt() { phone "${1}"; history casa "$(ago 100)" Tia "$(ago 100)"; recargas-telcel > out 2>&1; test X"${?}" = X"1" && test X"$(count confirm) $(count accept)" = X"${2}" && test X"$(tail -n 1 "${HIST}" | cut -f2,3)" = X"casa	unclear" && clean && grep "PUEDE QUE SÍ, en casa" mail.0 && grep -e "--mark-paid casa" mail.0; }
+doubt silent "1 0"
+doubt pin "1 0"
+doubt error "1 0"
+grep "No pudimos procesar tu pago #####" mail.0 >/dev/null
+doubt nofolio "1 1"
+history Tia "$(ago 1)"; printf "%s\tcasa\t%s\t\n" "$(ago 100)" paid "$(ago 1)" attempt "$(ago 1)" unclear >> "${HIST}"
+phone; recargas-telcel > out; recargas-telcel --auto
+test X"$(cat phone/did)"                                      = X""
+grep "casa: EN DUDA" out >/dev/null
+#it takes a person: nobody at a terminal, or anything but a yes, pays nothing
+recargas-telcel --force casa 2>/dev/null; test X"${?}"        = X"1"
+typed no "recargas-telcel --force casa" >/dev/null; test X"${?}" = X"1"
+test X"$(cat phone/did)"                                      = X""
+cp "${HIST}" before
+typed si "recargas-telcel --mark-paid casa" >/dev/null
+test X"$(tail -n 1 "${HIST}" | cut -f1-3)"                    = X"$(ago 1)	casa	paid"
+cp before "${HIST}"
+typed si "recargas-telcel --force casa" > out; test X"${?}"   = X"0"
+grep "EN DUDA" out >/dev/null
+test X"$(count confirm) $(tail -n 1 "${HIST}" | cut -f2,3)"   = X"1 casa	paid"
+#a power cut right at the button: the next run tells, once, and does not pay
+phone cut; history casa "$(ago 100)" Tia "$(ago 1)"
+sh -c 'echo "${$}" > phone/pid; exec sh "${0}"' "${TOOL}" >/dev/null 2>&1; test X"${?}" = X"137"
+test X"$(tail -n 1 "${HIST}" | cut -f2,3) $(count confirm)"   = X"casa	attempt 1"
+echo ok > phone/mode; recargas-telcel --auto; recargas-telcel --auto
+test X"$(count confirm) $(ls mail.* | wc -l)"                 = X"1 1"
+grep "PUEDE QUE SÍ, en casa" mail.0 >/dev/null
+#@section{busy}
+#a phone somebody is using is left alone, home screen included
+busy() { recargas-telcel > out 2>&1; test X"${?}" = X"1" && test X"$(cat phone/did)" = X"" && grep "${1}" mail.0; }
+phone; history casa "$(ago 100)" Tia "$(ago 1)"
+echo Awake > phone/wake; echo com.some.app/x > phone/front; busy "hay otra app abierta"
+phone; echo Awake > phone/wake; AGO=5000 busy "alguien acaba de usar"
+phone; AGO=5000 busy "alguien acaba de usar"
+phone; : > phone/gone; busy "no está conectado"; rm phone/gone
+phone; echo true > phone/guard; recargas-telcel > out 2>&1; test X"${?}" = X"1"
+grep "está bloqueado" mail.0 >/dev/null
+#lit and idle on its home screen is a phone nobody is using
+phone; echo Awake > phone/wake; recargas-telcel >/dev/null
+test X"$(count confirm)"                                      = X"1"
+#two at once is one
+history casa "$(ago 100)"; : > phone/did
+flock "${STATE}/lock" "${TOOL}" >/dev/null 2>&1; test X"${?}" = X"1"
+test X"$(cat phone/did)"                                      = X""
+#@section{cron}
+printf "%s\n" '#!/bin/sh' 'F="${HOME}/fake.crontab"' '[ -f "${HOME}/sick" ] && { echo "crontab: cannot open" >&2; exit 1; }' 'case "$1" in -l) [ -f "$F" ] || { echo "no crontab for me" >&2; exit 1; }; cat "$F" ;; -) : > "${HOME}/written"; cat > "$F" ;; *) exit 2 ;; esac' > fakebin/crontab
+chmod +x fakebin/crontab
+recargas-telcel --cron >/dev/null
+test X"$(cat fake.crontab)"                                   = X"0 5 * * * ${TOOL} --auto"
+printf "%s\n" "PATH=/usr/bin" "" "# recargas-telcel --auto is explained here" '0 7 * * * date +\%F' "5 5 * * * cd /x && /y/recargas-telcel --auto" > theirs
+cp theirs fake.crontab
+recargas-telcel --status | grep "Automático: no" >/dev/null
+recargas-telcel --cron >/dev/null
+{ cat theirs; printf "%s\n" "0 5 * * * ${TOOL} --auto"; } | cmp - fake.crontab
+recargas-telcel --status | grep "Automático: sí" >/dev/null
+rm written; recargas-telcel --cron | grep "nada que hacer" >/dev/null
+test ! -e written
+#the link shundle makes is the path to prefer, at the hour the line had
+sed -i -e 's:^0 5 \* \* \* /:30 4 * * * /old/:' fake.crontab
+mkdir .bin; ln -s "${TOOL}" .bin/recargas-telcel
+recargas-telcel --cron >/dev/null
+{ cat theirs; printf "%s\n" "30 4 * * * ${HOME}/.bin/recargas-telcel --auto"; } | cmp - fake.crontab
+#a crontab that cannot be read is not an empty one
+rm written; : > sick
+recargas-telcel --cron >/dev/null 2>&1; test X"${?}"          = X"1"
+recargas-telcel --no-cron >/dev/null 2>&1; test X"${?}"       = X"1"
+test ! -e written
+rm sick
+recargas-telcel --no-cron >/dev/null
+cmp theirs fake.crontab
+@end
 @begin{rscode-restore}
 #everything here runs against a home, a /proc and a crontab that are files in
 #this sandbox: no window is opened, no real process or crontab is looked at
