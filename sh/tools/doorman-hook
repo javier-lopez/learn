@@ -191,7 +191,7 @@ function command(W, i, n,   c, j, k) {
     while (i <= n) {
         c = base(W[i])
         if (W[i] ~ /^[A-Za-z_][A-Za-z_0-9]*\+?=/) { set(W[i]); i++; continue }
-        if (c ~ /^(if|then|else|elif|do|while|until|!|\{|\}|time|nohup|exec|command|builtin|setsid|rtk|proxy)$/) { i++; while (i <= n && c ~ /^(time|exec|command|setsid)$/ && W[i] ~ /^-/) { if (W[i] ~ /^-[vV]$/) return; i++ } continue }
+        if (c ~ /^(if|then|else|elif|do|while|until|!|\{|\}|time|nohup|exec|command|builtin|setsid)$/) { i++; while (i <= n && c ~ /^(time|exec|command|setsid)$/ && W[i] ~ /^-/) { if (W[i] ~ /^-[vV]$/) return; i++ } continue }
         if (c ~ /^(nice|ionice|timeout|taskset|stdbuf|sudo|env|xargs|chrt)$/) {
             i++
             while (i <= n && (W[i] ~ /^-/ || (c == "env" && W[i] ~ /=/))) i += (W[i] ~ /^-(n|c|k|s|u|p|g|I|P|L|d|S)$/ && !(c == "ionice" && W[i] == "-t")) ? 2 : 1
